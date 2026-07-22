@@ -1,0 +1,56 @@
+"""Agent-side MCP connection: transport constructors + Anthropic schema mapping."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from fastmcp import Client, FastMCP
+
+
+class AgentMcpClient:
+    """Wraps a fastmcp Client. Use as an async context manager per run/session."""
+
+    def __init__(self, client: Client) -> None:
+        self._client = client
+
+    @classmethod
+    def from_inmemory(cls, server: FastMCP) -> "AgentMcpClient":
+        return cls(Client(server))
+
+    @classmethod
+    def from_http(cls, url: str) -> "AgentMcpClient":
+        return cls(Client(url))
+
+    async def __aenter__(self) -> "AgentMcpClient":
+        await self._client.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self._client.__aexit__(*exc)
+
+    async def list_anthropic_tools(self) -> list[dict[str, Any]]:
+        # MCP tool schemas are already JSON Schema — the mapping to Anthropic's
+        # tools=[...] shape is a field rename, not a translation layer.
+        tools = await self._client.list_tools()
+        return [
+            {
+                "name": t.name,
+                "description": t.description or "",
+                "input_schema": t.inputSchema,
+            }
+            for t in tools
+        ]
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
+        """Execute a tool and return its result as a string for a tool_result block.
+
+        Raises on tool errors (fastmcp raises ToolError when isError is set) —
+        the executor converts that into an is_error tool_result.
+        """
+        result = await self._client.call_tool(name, arguments)
+        data = getattr(result, "data", None)
+        if data is not None:
+            return data if isinstance(data, str) else json.dumps(data, default=str)
+        parts = [c.text for c in result.content if hasattr(c, "text")]
+        return "\n".join(parts)

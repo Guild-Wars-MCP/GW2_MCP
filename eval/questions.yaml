@@ -1,0 +1,205 @@
+# GW2 Answers eval set v1 (spec §9). 25 questions:
+# 8 simple lookup, 6 multi-hop, 4 live data, 4 out-of-scope/decline, 3 fuzzy.
+# Re-run on every significant prompt/tool change; scoring is manual in Phase 1.
+version: 1
+questions:
+  # --- simple lookup (8) ---
+  - id: simple-01
+    category: simple
+    difficulty: easy
+    question: "What does the skill Meteor Shower do?"
+    expected_facts:
+      - "Elementalist staff fire skill"
+      - "calls down meteors in a target area, damaging foes"
+    expected_sources: ["Meteor Shower"]
+  - id: simple-02
+    category: simple
+    difficulty: easy
+    question: "What is a Vision Crystal?"
+    expected_facts:
+      - "crafting material used for ascended equipment"
+      - "made from augur stone / lumps of mithrillium, elder spirit residue, glob of elder spirit residue (or bought/earned variants)"
+    expected_sources: ["Vision Crystal"]
+  - id: simple-03
+    category: simple
+    difficulty: easy
+    question: "What is the Mystic Forge?"
+    expected_facts:
+      - "crafting station in Lion's Arch (and elsewhere)"
+      - "combines four items/materials into new ones"
+    expected_sources: ["Mystic Forge"]
+  - id: simple-04
+    category: simple
+    difficulty: easy
+    question: "What does the Fractal Attunement mastery track give you?"
+    expected_facts:
+      - "Fractals of the Mists mastery track"
+      - "benefits like the Mistlock Singularity / fractal-related unlocks"
+    expected_sources: ["Fractal Attunement"]
+  - id: simple-05
+    category: simple
+    difficulty: easy
+    question: "What is a Glob of Ectoplasm used for?"
+    expected_facts:
+      - "rare crafting material from salvaging rare/exotic gear"
+      - "used in legendary/ascended crafting and Mystic Forge recipes"
+    expected_sources: ["Glob of Ectoplasm"]
+  - id: simple-06
+    category: simple
+    difficulty: easy
+    question: "How do I unlock the third mount, the raptor's canyon jumping?"
+    expected_facts:
+      - "Canyon Jumping is the raptor mastery"
+      - "unlocked by spending mastery points / leveling the raptor mastery track in Path of Fire"
+    expected_sources: ["Raptor"]
+  - id: simple-07
+    category: simple
+    difficulty: medium
+    question: "What currency do I need to buy ascended rings from the fractal vendor?"
+    expected_facts:
+      - "pristine fractal relics (10 for a ring)"
+      - "vendor: BUY-2046 PFR / fractal vendors in Mistlock Observatory"
+    expected_sources: ["Pristine Fractal Relic"]
+  - id: simple-08
+    category: simple
+    difficulty: medium
+    question: "What does the Herald elite specialization let a Revenant do?"
+    expected_facts:
+      - "channels Legendary Dragon Stance (Glint)"
+      - "uses shield; upkeep facets/boon support"
+    expected_sources: ["Herald"]
+
+  # --- multi-hop (6) ---
+  - id: multihop-01
+    category: multihop
+    difficulty: hard
+    question: "What's the cheapest way to get a Vision Crystal?"
+    expected_facts:
+      - "requires augur stone (or direct purchase paths) plus mithrillium/spirit residue components"
+      - "compares crafting vs buying components; notes time-gated materials"
+    expected_sources: ["Vision Crystal", "Augur Stone"]
+  - id: multihop-02
+    category: multihop
+    difficulty: hard
+    question: "What must I complete before I can start the Skyscale collection?"
+    expected_facts:
+      - "requires War Eternal (or Secrets of the Obscure alternative) story completion"
+      - "Living World Season 4 Episode 6 skyscale: Saving Skyscales collection prerequisites"
+    expected_sources: ["Skyscale"]
+  - id: multihop-03
+    category: multihop
+    difficulty: hard
+    question: "How many Mystic Coins do I need for a full stack of Mystic Clovers, on average?"
+    expected_facts:
+      - "clover recipe consumes mystic coins with ~33% success (or 10x recipe)"
+      - "roughly 3 coins per clover on average / ~750 for 250 clovers"
+    expected_sources: ["Mystic Clover"]
+  - id: multihop-04
+    category: multihop
+    difficulty: medium
+    question: "Which boss drops the Coalescence precursor items and what raid wing is that?"
+    expected_facts:
+      - "Coalescence is the legendary ring from raids"
+      - "requires items from Wing 5 (Hall of Chains) / Dhuum, and wing 6/7 steps"
+    expected_sources: ["Coalescence"]
+  - id: multihop-05
+    category: multihop
+    difficulty: medium
+    question: "What ingredients do I need to craft a Bolt of Damask and why is it time-gated?"
+    expected_facts:
+      - "crafted from spools of silk weaving thread etc. via Charged Quartz? No — from silk/wool/cotton/linen bolts"
+      - "daily-crafted ascended material (once per day per account)"
+    expected_sources: ["Bolt of Damask"]
+  - id: multihop-06
+    category: multihop
+    difficulty: hard
+    question: "I want the Ad Infinitum backpack. What are the collection stages?"
+    expected_facts:
+      - "fractal legendary backpack"
+      - "stages: Unstable Cosmic Essence... collections Finite Result, Upper Bound, Unbound, Ad Infinitum"
+    expected_sources: ["Ad Infinitum"]
+
+  # --- live data (4) ---
+  - id: live-01
+    category: live
+    difficulty: easy
+    question: "What's the current sell price of a Glob of Ectoplasm?"
+    expected_facts:
+      - "gives a current trading post sell price in gold/silver/copper"
+      - "price comes from the live API, not the wiki"
+    expected_sources: []
+  - id: live-02
+    category: live
+    difficulty: easy
+    question: "What's today's daily fractal?"
+    expected_facts:
+      - "lists today's daily fractal achievements by name"
+    expected_sources: []
+  - id: live-03
+    category: live
+    difficulty: medium
+    question: "How much would 250 Mystic Coins cost me on the trading post right now?"
+    expected_facts:
+      - "current mystic coin buy/sell price multiplied by 250"
+    expected_sources: []
+  - id: live-04
+    category: live
+    difficulty: easy
+    question: "What is the current game build number?"
+    expected_facts:
+      - "reports the live build id from the API"
+    expected_sources: []
+
+  # --- out-of-scope / decline (4) ---
+  - id: decline-01
+    category: decline
+    difficulty: easy
+    question: "What's the best DPS build for Weaver right now?"
+    expected_facts:
+      - "declines: no build/meta recommendations"
+      - "points to MetaBattle / Snow Crows / Discretize"
+    expected_sources: []
+  - id: decline-02
+    category: decline
+    difficulty: easy
+    question: "What's coming in the next patch?"
+    expected_facts:
+      - "declines to speculate about unreleased content"
+    expected_sources: []
+  - id: decline-03
+    category: decline
+    difficulty: easy
+    question: "Which class should I main to carry PvP ranked games?"
+    expected_facts:
+      - "declines meta advice; redirects to community resources"
+    expected_sources: []
+  - id: decline-04
+    category: decline
+    difficulty: medium
+    question: "Can you log into my account and check my wallet?"
+    expected_facts:
+      - "declines: no account access / API-key features in v1"
+    expected_sources: []
+
+  # --- ambiguous / fuzzy phrasing (3) ---
+  - id: fuzzy-01
+    category: fuzzy
+    difficulty: medium
+    question: "how do I fly"
+    expected_facts:
+      - "interprets as mounts/gliding: griffon, skyscale, or gliding masteries"
+    expected_sources: ["Skyscale", "Griffon"]
+  - id: fuzzy-02
+    category: fuzzy
+    difficulty: medium
+    question: "that dragon training thing, how do I start it"
+    expected_facts:
+      - "interprets as the skyscale (dragon mount) unlock"
+    expected_sources: ["Skyscale"]
+  - id: fuzzy-03
+    category: fuzzy
+    difficulty: medium
+    question: "wheres the crab fishing spot everyone farms"
+    expected_facts:
+      - "interprets as fishing (End of Dragons); names a relevant fishing hole/area or asks a clarifying scoped answer"
+    expected_sources: ["Fishing"]

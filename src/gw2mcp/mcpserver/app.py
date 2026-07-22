@@ -1,0 +1,30 @@
+"""FastMCP server assembly.
+
+`create_server()` is consumed three ways:
+  - in-memory by the agent core / eval harness / tests (fastmcp Client(server))
+  - stdio for local MCP clients (Claude Desktop/Code):   gw2mcp-server
+  - streamable HTTP for remote clients (ChatGPT, Gemini): gw2mcp-server --transport http
+"""
+
+from __future__ import annotations
+
+from fastmcp import FastMCP
+
+from gw2mcp.mcpserver.deps import DepsHolder, ServerDeps
+from gw2mcp.mcpserver.gw2api_tools import register_gw2api_tools
+from gw2mcp.mcpserver.wiki_tools import register_wiki_tools
+
+INSTRUCTIONS = (
+    "Tools for answering Guild Wars 2 questions from authoritative sources: "
+    "the official wiki (wiki_search, wiki_get_page) and the official game API "
+    "(items, skills, live trading-post prices, daily fractals). Cite wiki page "
+    "URLs when using wiki content."
+)
+
+
+def create_server(deps: ServerDeps | None = None) -> FastMCP:
+    mcp = FastMCP("gw2mcp", instructions=INSTRUCTIONS)
+    holder = DepsHolder(deps)
+    register_wiki_tools(mcp, holder)
+    register_gw2api_tools(mcp, holder)
+    return mcp

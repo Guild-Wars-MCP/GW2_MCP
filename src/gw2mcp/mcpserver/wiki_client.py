@@ -1,0 +1,110 @@
+"""MediaWiki API client for wiki.guildwars2.com — pure HTTP + cache, no MCP."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+
+from gw2mcp.common.settings import Settings
+from gw2mcp.mcpserver.cache import CacheRepo, cached_call
+from gw2mcp.mcpserver.ratelimit import AsyncRateLimiter
+from gw2mcp.mcpserver.wikitext import clean_wikitext
+
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+class WikiError(Exception):
+    """Base class for honest, model-readable wiki failures."""
+
+
+class WikiPageNotFound(WikiError):
+    pass
+
+
+class WikiUnavailable(WikiError):
+    pass
+
+
+class WikiClient:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        cache: CacheRepo,
+        limiter: AsyncRateLimiter,
+        settings: Settings,
+    ) -> None:
+        self._http = http
+        self._cache = cache
+        self._limiter = limiter
+        self._settings = settings
+
+    def page_url(self, title: str) -> str:
+        return self._settings.wiki_base_url + quote(title.replace(" ", "_"))
+
+    async def _call_api(self, params: dict[str, Any]) -> dict[str, Any]:
+        await self._limiter.acquire()
+        try:
+            resp = await self._http.get(
+                self._settings.wiki_api_url, params={**params, "format": "json"}
+            )
+            resp.raise_for_status()
+            return resp.json()
+        except httpx.HTTPError as exc:
+            raise WikiUnavailable(f"wiki unreachable: {exc}") from exc
+
+    async def search(self, query: str, limit: int = 5) -> list[dict[str, str]]:
+        async def compute() -> list[dict[str, str]]:
+            data = await self._call_api(
+                {
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": query,
+                    "srlimit": limit,
+                    "srprop": "snippet",
+                }
+            )
+            return [
+                {
+                    "title": hit["title"],
+                    "url": self.page_url(hit["title"]),
+                    "snippet": _TAG_RE.sub("", hit.get("snippet", "")),
+                }
+                for hit in data.get("query", {}).get("search", [])
+            ]
+
+        key = f"{query.strip().lower()}:{limit}"
+        return await cached_call(
+            self._cache, "wiki_search", key, self._settings.wiki_search_ttl_s, compute
+        )
+
+    async def get_page(self, title: str) -> dict[str, Any]:
+        async def compute() -> dict[str, Any]:
+            data = await self._call_api(
+                {"action": "parse", "page": title, "prop": "wikitext", "redirects": 1}
+            )
+            if "error" in data:
+                code = data["error"].get("code", "unknown")
+                if code == "missingtitle":
+                    raise WikiPageNotFound(f"wiki page not found: {title!r}")
+                raise WikiUnavailable(
+                    f"wiki API error {code}: {data['error'].get('info', '')}"
+                )
+            parse = data["parse"]
+            resolved_title = parse["title"]
+            text, truncated = clean_wikitext(
+                parse["wikitext"]["*"], self._settings.wiki_page_max_chars
+            )
+            return {
+                "title": resolved_title,
+                "url": self.page_url(resolved_title),
+                "text": text,
+                "truncated": truncated,
+            }
+
+        key = title.strip().lower().replace("_", " ")
+        return await cached_call(
+            self._cache, "wiki_page", key, self._settings.wiki_page_ttl_s, compute
+        )

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "supabase": {
+      "type": "http",
+      "url": "http://127.0.0.1:54321/mcp"
+    },
+    "gw2mcp": {
+      "type": "http",
+      "url": "http://127.0.0.1:8720/mcp"
+    }
+  }
+}
