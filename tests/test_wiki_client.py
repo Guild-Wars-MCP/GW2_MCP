@@ -62,3 +62,32 @@ async def test_network_error_raises_unavailable(wiki_client):
     respx.get(WIKI_API).mock(side_effect=httpx.ConnectError("boom"))
     with pytest.raises(WikiUnavailable):
         await wiki_client.search("meteor")
+
+
+TIMER_JSON = {
+    "parse": {
+        "title": "Widget:Event timer/data.json",
+        "wikitext": {
+            "*": '{"config": {"version": "v5.2"}, "events": {"eod-de": {"name": "Dragon\'s End"}}}'
+        },
+    }
+}
+
+
+@respx.mock
+async def test_event_timer_data_parses_and_caches(wiki_client):
+    route = respx.get(WIKI_API).respond(json=TIMER_JSON)
+    data = await wiki_client.event_timer_data()
+    assert data["config"]["version"] == "v5.2"
+    assert data["events"]["eod-de"]["name"] == "Dragon's End"
+
+    await wiki_client.event_timer_data()
+    assert route.call_count == 1  # second call served from cache
+
+
+@respx.mock
+async def test_event_timer_data_malformed_json_raises_unavailable(wiki_client):
+    bad = {"parse": {"title": "x", "wikitext": {"*": "not json {"}}}
+    respx.get(WIKI_API).respond(json=bad)
+    with pytest.raises(WikiUnavailable):
+        await wiki_client.event_timer_data()

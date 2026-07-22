@@ -12,6 +12,7 @@ WIKI_API = "https://wiki.guildwars2.com/api.php"
 EXPECTED_TOOLS = {
     "wiki_search",
     "wiki_get_page",
+    "get_event_timer",
     "search_items",
     "get_item",
     "get_item_prices",
@@ -52,3 +53,55 @@ async def test_tool_error_surfaces_honestly(server_deps):
     async with Client(server) as client:
         with pytest.raises(Exception, match="not found"):
             await client.call_tool("wiki_get_page", {"title": "Nope"})
+
+
+@respx.mock
+async def test_get_event_timer_roundtrip(server_deps):
+    respx.get(WIKI_API).respond(
+        json={
+            "parse": {
+                "title": "Widget:Event timer/data.json",
+                "wikitext": {
+                    "*": (
+                        '{"config": {"version": "v5.2"}, "events": {"eod-de": '
+                        '{"category": "End of Dragons", "name": "Dragon\'s End", '
+                        '"segments": {"1": {"name": "The Battle for the Jade Sea", '
+                        '"chatlink": "[&BKIMAAA=]"}}, '
+                        '"sequences": {"partial": [], "pattern": [{"r": 1, "d": 60}, {"r": 0, "d": 60}]}}}}'
+                    )
+                },
+            }
+        }
+    )
+    server = create_server(server_deps)
+    async with Client(server) as client:
+        result = await client.call_tool(
+            "get_event_timer", {"query": "jade sea", "count": 2}
+        )
+    (match,) = result.data["matches"]
+    assert match["event"] == "The Battle for the Jade Sea"
+    assert len(match["occurrences"]) >= 2
+    assert all(isinstance(o["start_unix"], int) for o in match["occurrences"])
+
+
+@respx.mock
+async def test_get_event_timer_no_match_lists_zones(server_deps):
+    respx.get(WIKI_API).respond(
+        json={
+            "parse": {
+                "title": "Widget:Event timer/data.json",
+                "wikitext": {
+                    "*": (
+                        '{"config": {"version": "v5.2"}, "events": {"eod-de": '
+                        '{"category": "End of Dragons", "name": "Dragon\'s End", '
+                        '"segments": {"1": {"name": "X"}}, '
+                        '"sequences": {"partial": [], "pattern": [{"r": 1, "d": 120}]}}}}'
+                    )
+                },
+            }
+        }
+    )
+    server = create_server(server_deps)
+    async with Client(server) as client:
+        with pytest.raises(Exception, match="Dragon's End"):
+            await client.call_tool("get_event_timer", {"query": "nope nope"})

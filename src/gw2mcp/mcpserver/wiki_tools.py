@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Awaitable, TypeVar
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from gw2mcp.mcpserver.deps import DepsHolder
+from gw2mcp.mcpserver.event_timer import EventTimerNoMatch, next_occurrences
 from gw2mcp.mcpserver.wiki_client import WikiError
 
 T = TypeVar("T")
@@ -43,3 +45,24 @@ def register_wiki_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         """
         deps = await holder.get()
         return await _guard(deps.wiki.get_page(title))
+
+    @mcp.tool
+    async def get_event_timer(query: str, count: int = 3) -> dict:
+        """Get upcoming start times for GW2 timed events: map meta events,
+        world bosses, day/night cycles, and festival activities.
+
+        Use this for any "when is the next X" or schedule question — wiki
+        pages render timers with browser JavaScript, so wiki_get_page can
+        never see them. `query` matches event, map, or category names (e.g.
+        "battle for the jade sea", "tequatl", "dragon's end"). Returns
+        matched events with up to `count` upcoming occurrences each:
+        start_utc, start_unix (Unix epoch seconds), duration_minutes,
+        starts_in_minutes, and in_progress. If nothing matches, the error
+        lists valid zone names to retry with.
+        """
+        deps = await holder.get()
+        data = await _guard(deps.wiki.event_timer_data())
+        try:
+            return next_occurrences(data, query, datetime.now(timezone.utc), count)
+        except EventTimerNoMatch as exc:
+            raise ToolError(str(exc)) from exc

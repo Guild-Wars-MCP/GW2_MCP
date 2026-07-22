@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     wiki_page_max_chars: int = 32_000  # ~8k tokens at ~4 chars/token (spec §6.2)
     wiki_page_ttl_s: int = 24 * 3600
     wiki_search_ttl_s: int = 3600
+    wiki_timer_ttl_s: int = 6 * 3600
 
     # GW2 API client
     gw2_api_url: str = "https://api.guildwars2.com/v2"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 from urllib.parse import quote
@@ -107,4 +108,33 @@ class WikiClient:
         key = title.strip().lower().replace("_", " ")
         return await cached_call(
             self._cache, "wiki_page", key, self._settings.wiki_page_ttl_s, compute
+        )
+
+    async def event_timer_data(self) -> dict[str, Any]:
+        """Fetch and parse Widget:Event timer/data.json (community-maintained
+        schedule data for all meta events / world bosses)."""
+
+        async def compute() -> dict[str, Any]:
+            data = await self._call_api(
+                {
+                    "action": "parse",
+                    "page": "Widget:Event timer/data.json",
+                    "prop": "wikitext",
+                }
+            )
+            if "error" in data:
+                code = data["error"].get("code", "unknown")
+                raise WikiUnavailable(
+                    f"wiki API error {code}: {data['error'].get('info', '')}"
+                )
+            raw = data["parse"]["wikitext"]["*"]
+            try:
+                return json.loads(raw)
+            except ValueError as exc:
+                raise WikiUnavailable(
+                    f"event timer data.json is malformed: {exc}"
+                ) from exc
+
+        return await cached_call(
+            self._cache, "wiki_timer", "data", self._settings.wiki_timer_ttl_s, compute
         )

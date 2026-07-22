@@ -92,12 +92,15 @@ Returns:
 
 ### 5. Prompt updates (`agent/prompts.py`)
 
-- METHOD section (both variants): for event schedule / "when is the next X"
-  questions use `get_event_timer`; wiki pages cannot show timer tables.
-- Discord variant only: render times with Discord timestamp markup
-  `<t:START_UNIX:t>` (local clock time) and `<t:START_UNIX:R>` (relative),
-  using `start_unix` from the tool result, so each viewer sees their own
-  timezone.
+- New `SYSTEM_PROMPT_V4` (prompts are versioned, never edited in place): for
+  event schedule / "when is the next X" questions use `get_event_timer`; wiki
+  pages cannot show timer tables.
+- There is no per-adapter prompt variant in the codebase (`UserContext`
+  deliberately never enters LLM context), so instead of building that
+  plumbing the shared prompt instructs: render each start time as Discord
+  timestamp markup `<t:START_UNIX:t>` / `<t:START_UNIX:R>` followed by the
+  UTC time in parentheses. Discord renders viewer-local times; the REPL and
+  other surfaces still get a readable UTC answer.
 
 ## Error handling
 

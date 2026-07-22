@@ -98,4 +98,22 @@ get_item_prices, never from wiki text. Prices are in coins: 10000 coins = 1 \
 gold, 100 coins = 1 silver.
 """
 
-CURRENT_SYSTEM_PROMPT = SYSTEM_PROMPT_V3
+# V4: added METHOD guidance for the get_event_timer tool (wiki timer tables
+# are browser-JS rendered and invisible to wiki_get_page) and Discord
+# timestamp markup for event start times, with a UTC fallback for other
+# surfaces.
+SYSTEM_PROMPT_V4 = SYSTEM_PROMPT_V3 + """
+6. EVENT SCHEDULES. For any "when is the next X" or event schedule question \
+(meta events, world bosses, day/night, festivals), use get_event_timer — wiki \
+pages render their timer tables with browser JavaScript, so wiki_get_page can \
+never see the times; do not conclude the schedule is unavailable without \
+trying get_event_timer first. Write each start time as Discord timestamp \
+markup using the tool's start_unix value — <t:START_UNIX:t> for the clock \
+time and <t:START_UNIX:R> for "in X minutes" — followed by the UTC time in \
+parentheses, e.g. "<t:1784840400:t> (<t:1784840400:R>; 21:00 UTC)". Discord \
+renders the markup in each reader's own timezone; on other surfaces the UTC \
+time still carries the answer. Event schedules repeat daily, so also state \
+the repetition rule when useful (e.g. "starts every 2 hours").
+"""
+
+CURRENT_SYSTEM_PROMPT = SYSTEM_PROMPT_V4

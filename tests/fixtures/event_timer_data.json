@@ -1,0 +1,424 @@
+{
+ "config": {
+  "comment1": "Increment version every time a release is added to invalidate the existing sequence and force users to load the new map timer.",
+  "comment2": "Do not update this for minor changes that don't require sequence invalidation (e.g. an event page is moved)",
+  "version": "v5.2"
+ },
+ "events": {
+  "t": {
+   "category": "",
+   "name": "",
+   "segments": {
+    "1": {
+     "name": "",
+     "bg": "transparent"
+    }
+   },
+   "sequences": {
+    "partial": [],
+    "pattern": [
+     {
+      "r": 1,
+      "d": 15
+     }
+    ]
+   }
+  },
+  "eod-de": {
+   "category": "End of Dragons",
+   "name": "Dragon's End",
+   "segments": {
+    "1": {
+     "name": "Preparations",
+     "chatlink": "[&BKIMAAA=]",
+     "bg": [
+      138,
+      234,
+      244
+     ]
+    },
+    "2": {
+     "name": "Jade Maw",
+     "link": "Defeat the Void-corrupted Jade Maw",
+     "chatlink": "[&BKIMAAA=]",
+     "bg": [
+      66,
+      200,
+      215
+     ]
+    },
+    "3": {
+     "name": "The Battle for the Jade Sea",
+     "chatlink": "[&BKIMAAA=]",
+     "bg": [
+      66,
+      200,
+      215
+     ]
+    }
+   },
+   "sequences": {
+    "partial": [],
+    "pattern": [
+     {
+      "r": 1,
+      "d": 5
+     },
+     {
+      "r": 2,
+      "d": 8
+     },
+     {
+      "r": 1,
+      "d": 32
+     },
+     {
+      "r": 2,
+      "d": 8
+     },
+     {
+      "r": 1,
+      "d": 7
+     },
+     {
+      "r": 3,
+      "d": 60
+     }
+    ]
+   }
+  },
+  "core-hwb": {
+   "category": "Core Tyria",
+   "name": "Hard world bosses",
+   "link": "World boss",
+   "segments": {
+    "0": {
+     "name": "",
+     "bg": [
+      249,
+      155,
+      155
+     ]
+    },
+    "1": {
+     "name": "Triple Trouble",
+     "link": "Triple Trouble",
+     "chatlink": "[&BKoBAAA=]",
+     "bg": [
+      215,
+      100,
+      100
+     ]
+    },
+    "2": {
+     "name": "Karka Queen",
+     "link": "Defeat the Karka Queen threatening the settlements",
+     "chatlink": "[&BNUGAAA=]",
+     "bg": [
+      215,
+      100,
+      100
+     ]
+    },
+    "3": {
+     "name": "Tequatl the Sunless",
+     "link": "Defeat Tequatl the Sunless",
+     "chatlink": "[&BNABAAA=]",
+     "bg": [
+      215,
+      100,
+      100
+     ]
+    }
+   },
+   "sequences": {
+    "partial": [
+     {
+      "r": 3,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 1,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 2,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 3,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 1,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 90
+     },
+     {
+      "r": 2,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 3,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 1,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 120
+     },
+     {
+      "r": 2,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 3,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 1,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 120
+     },
+     {
+      "r": 2,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 3,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 1,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 2,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 3,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 1,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 150
+     },
+     {
+      "r": 2,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 3,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 30
+     },
+     {
+      "r": 1,
+      "d": 30
+     }
+    ],
+    "pattern": []
+   }
+  },
+  "festival-lc": {
+   "category": "Special Events",
+   "name": "Labyrinthine Cliffs",
+   "segments": {
+    "0": {
+     "name": "",
+     "bg": [
+      94,
+      225,
+      240
+     ]
+    },
+    "1": {
+     "name": "Skiff Race",
+     "link": "Labyrinthine Skiffs: A race is starting soon!",
+     "chatlink": "[&BBwHAAA=]",
+     "bg": [
+      66,
+      200,
+      215
+     ]
+    },
+    "2": {
+     "name": "Water Balloons",
+     "link": "Launch kite baskets full of water balloons",
+     "chatlink": "[&BBwHAAA=]",
+     "bg": [
+      66,
+      200,
+      215
+     ]
+    },
+    "3": {
+     "name": "Treasure Hunt",
+     "link": "Participate in the treasure hunt!",
+     "chatlink": "[&BBwHAAA=]",
+     "bg": [
+      66,
+      200,
+      215
+     ]
+    },
+    "4": {
+     "name": "Skimmer Race",
+     "link": "Skimmer Slalom: Reach the finish line!",
+     "chatlink": "[&BBwHAAA=]",
+     "bg": [
+      66,
+      200,
+      215
+     ]
+    },
+    "5": {
+     "name": "Fishing",
+     "link": "Fishing Tournament Sign-Up",
+     "chatlink": "[&BBwHAAA=]",
+     "bg": [
+      66,
+      200,
+      215
+     ]
+    },
+    "6": {
+     "name": "Dolyak Race",
+     "link": "Flying Dolyak: Reach the finish line!",
+     "chatlink": "[&BBwHAAA=]",
+     "bg": [
+      66,
+      200,
+      215
+     ]
+    }
+   },
+   "sequences": {
+    "partial": [],
+    "pattern": [
+     {
+      "r": 1,
+      "d": 10
+     },
+     {
+      "r": 0,
+      "d": 5
+     },
+     {
+      "r": 2,
+      "d": 10
+     },
+     {
+      "r": 0,
+      "d": 5
+     },
+     {
+      "r": 3,
+      "d": 30
+     },
+     {
+      "r": 0,
+      "d": 15
+     },
+     {
+      "r": 4,
+      "d": 10
+     },
+     {
+      "r": 0,
+      "d": 5
+     },
+     {
+      "r": 5,
+      "d": 10
+     },
+     {
+      "r": 0,
+      "d": 5
+     },
+     {
+      "r": 6,
+      "d": 10
+     },
+     {
+      "r": 0,
+      "d": 5
+     }
+    ]
+   }
+  }
+ }
+}
