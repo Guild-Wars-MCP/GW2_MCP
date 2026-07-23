@@ -12,9 +12,21 @@ import httpx
 from gw2mcp.common.settings import Settings
 from gw2mcp.mcpserver.cache import CacheRepo, cached_call
 from gw2mcp.mcpserver.ratelimit import AsyncRateLimiter
-from gw2mcp.mcpserver.wikitext import clean_wikitext
+from gw2mcp.mcpserver.wikitext import (
+    clean_wikitext,
+    find_fact_templates,
+    find_list_templates,
+    render_expanded_fact,
+    render_expanded_list,
+    splice_facts,
+)
 
 _TAG_RE = re.compile(r"<[^>]+>")
+
+# Separator between batched templates in one expandtemplates call.
+# Plain text passes through template expansion verbatim, so it survives to
+# split the results back apart.
+_EXPAND_SEP = "\n@@GW2MCP-FACT@@\n"
 
 
 class WikiError(Exception):
@@ -45,12 +57,16 @@ class WikiClient:
     def page_url(self, title: str) -> str:
         return self._settings.wiki_base_url + quote(title.replace(" ", "_"))
 
-    async def _call_api(self, params: dict[str, Any]) -> dict[str, Any]:
+    async def _call_api(self, params: dict[str, Any], post: bool = False) -> dict[str, Any]:
         await self._limiter.acquire()
+        payload = {**params, "format": "json"}
         try:
-            resp = await self._http.get(
-                self._settings.wiki_api_url, params={**params, "format": "json"}
-            )
+            if post:
+                # expandtemplates carries whole-page batches of template text
+                # — too long for a URL.
+                resp = await self._http.post(self._settings.wiki_api_url, data=payload)
+            else:
+                resp = await self._http.get(self._settings.wiki_api_url, params=payload)
             resp.raise_for_status()
             return resp.json()
         except httpx.HTTPError as exc:
@@ -95,9 +111,8 @@ class WikiClient:
                 )
             parse = data["parse"]
             resolved_title = parse["title"]
-            text, truncated = clean_wikitext(
-                parse["wikitext"]["*"], self._settings.wiki_page_max_chars
-            )
+            raw = await self._expand_dynamic(resolved_title, parse["wikitext"]["*"])
+            text, truncated = clean_wikitext(raw, self._settings.wiki_page_max_chars)
             return {
                 "title": resolved_title,
                 "url": self.page_url(resolved_title),
@@ -108,6 +123,49 @@ class WikiClient:
         key = title.strip().lower().replace("_", " ")
         return await cached_call(
             self._cache, "wiki_page", key, self._settings.wiki_page_ttl_s, compute
+        )
+
+    async def _expand_dynamic(self, title: str, wikitext: str) -> str:
+        """Replace render-time-computed templates with the values the wiki
+        itself renders. Two kinds: computed facts ({{skill fact}}/{{trait
+        fact}}), whose raw source holds only coefficients, and dynamic lists
+        ({{related traits}}/{{related skills}}/{{#ask:}}), whose raw source
+        holds NO content at all — dropping those leaves bare section
+        headings that read as "no related traits". One batched
+        expandtemplates call per page (title= gives {{PAGENAME}} context);
+        any failure degrades to the unexpanded source."""
+        facts = find_fact_templates(wikitext)
+        lists = find_list_templates(wikitext)
+        sources = facts + lists
+        if not sources:
+            return wikitext
+        try:
+            data = await self._call_api(
+                {
+                    "action": "expandtemplates",
+                    "text": _EXPAND_SEP.join(sources),
+                    "prop": "wikitext",
+                    "title": title,
+                },
+                post=True,
+            )
+            expanded = data["expandtemplates"]["wikitext"]
+        except (WikiUnavailable, KeyError):
+            return wikitext
+        parts = expanded.split(_EXPAND_SEP.strip())
+        if len(parts) != len(sources):
+            return wikitext
+        fact_set = set(facts)
+        return splice_facts(
+            wikitext,
+            {
+                source: (
+                    render_expanded_fact(part)
+                    if source in fact_set
+                    else render_expanded_list(part)
+                )
+                for source, part in zip(sources, parts)
+            },
         )
 
     async def event_timer_data(self) -> dict[str, Any]:

@@ -64,6 +64,86 @@ async def test_network_error_raises_unavailable(wiki_client):
         await wiki_client.search("meteor")
 
 
+FACT_PAGE_JSON = {
+    "parse": {
+        "title": "Meteor Shower",
+        "wikitext": {
+            "*": (
+                "{{Skill infobox|recharge = 30}}\n"
+                "{{skill fact|damage|weapon=staff|coefficient=1.6|game mode = pve}}\n"
+                "'''Meteor Shower''' hits foes."
+            )
+        },
+    }
+}
+
+EXPANDED_FACT_JSON = {
+    "expandtemplates": {
+        "wikitext": (
+            ':<div class="gamemode pve"><span class="inline-icon effect">'
+            "[[File:Damage.png|20pxpx|link=Damage|]]</span>&nbsp;[[Damage|Damage]]: 646 "
+            '<span style="color:gray">(1.6)</span>'
+            "<sup><abbr title=\"(weapon strength) * 1.6 * Power / (target's Armor)\">?</abbr></sup></div>"
+        )
+    }
+}
+
+
+@respx.mock
+async def test_get_page_expands_computed_facts(wiki_client):
+    respx.get(WIKI_API).respond(json=FACT_PAGE_JSON)
+    respx.post(WIKI_API).respond(json=EXPANDED_FACT_JSON)
+    page = await wiki_client.get_page("Meteor Shower")
+    assert "Damage: 646 (1.6) [PvE]" in page["text"]
+    assert "recharge: 30" in page["text"]  # infobox handling unchanged
+    assert "coefficient" not in page["text"]  # raw params replaced by computed line
+
+
+@respx.mock
+async def test_get_page_fact_expansion_failure_degrades_to_raw_params(wiki_client):
+    respx.get(WIKI_API).respond(json=FACT_PAGE_JSON)
+    respx.post(WIKI_API).respond(status_code=500)
+    page = await wiki_client.get_page("Meteor Shower")
+    assert "coefficient: 1.6" in page["text"]  # infobox-hint fallback
+    assert "646" not in page["text"]
+
+
+RELATED_PAGE_JSON = {
+    "parse": {
+        "title": "Meteor Shower",
+        "wikitext": {
+            "*": (
+                "{{Skill infobox|recharge = 30}}\n"
+                "== Related [[trait]]s ==\n"
+                "{{related traits}}\n"
+            )
+        },
+    }
+}
+
+EXPANDED_RELATED_JSON = {
+    "expandtemplates": {
+        "wikitext": (
+            "<nowiki/>[[SMW::off]]<nowiki/>\n"
+            "<h4><span>[[File:Fire.png|35px|Fire|link=Fire]]</span> [[Fire|Fire]]</h4>\n"
+            "* [[Pyromancer's Training|Pyromancer's Training]]&#32;&mdash; Your fire-weapon"
+            " skills gain reduced recharge.[[SMW::on]]"
+        )
+    }
+}
+
+
+@respx.mock
+async def test_get_page_expands_related_traits_list(wiki_client):
+    respx.get(WIKI_API).respond(json=RELATED_PAGE_JSON)
+    respx.post(WIKI_API).respond(json=EXPANDED_RELATED_JSON)
+    page = await wiki_client.get_page("Meteor Shower")
+    # the section is no longer a bare heading — the dynamic list is resolved
+    assert "Pyromancer's Training — Your fire-weapon skills gain reduced recharge." in page["text"]
+    assert "SMW" not in page["text"]
+    assert "recharge: 30" in page["text"]
+
+
 TIMER_JSON = {
     "parse": {
         "title": "Widget:Event timer/data.json",
