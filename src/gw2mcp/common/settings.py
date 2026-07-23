@@ -48,6 +48,18 @@ class Settings(BaseSettings):
     mcp_server_url: str = ""
     mcp_http_port: int = 8720
 
+    # Discord adapter (spec §6.5)
+    discord_token: str = ""
+    discord_dev_guild_id: str = ""  # set -> instant guild-scoped sync; unset -> global (prod)
+    discord_db_pool_size: int = 5  # shared pool: admission-gate reads + trace writes
+
+    # Rate limiting & budget kill-switch (spec §6.6), enforced over run_traces
+    rate_limit_user_max: int = 5
+    rate_limit_user_window_s: float = 600.0  # 10 min
+    rate_limit_guild_max: int = 30
+    rate_limit_guild_window_s: float = 3600.0  # 1 hour
+    monthly_budget_usd: float = 50.0  # P0: sum(cost_usd) across ALL runs, calendar month
+
     # Observability
     run_log_path: str = "logs/runs.jsonl"
 

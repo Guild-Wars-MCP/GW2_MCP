@@ -48,6 +48,36 @@ class FakeNameIndex:
         self.warm_requested.append(kind)
 
 
+class FakePoiIndex:
+    def __init__(
+        self,
+        matches: list[dict] | None = None,
+        populated: bool = True,
+        build_id: int = 155000,
+    ):
+        self.matches = matches or []
+        self.populated = populated
+        self.build_id = build_id
+        self.warm_requested: list[int | None] = []
+
+    async def status(self, current_build: int | None) -> dict:
+        populated = self.populated and (
+            current_build is None or current_build == self.build_id
+        )
+        return {
+            "populated": populated,
+            "indexed_count": len(self.matches),
+            "total_count": len(self.matches) or None,
+        }
+
+    async def lookup(self, name: str, limit: int = 10) -> list[dict]:
+        needle = name.strip().lower()
+        return [m for m in self.matches if needle in m["name"].lower()][:limit]
+
+    def ensure_warm(self, target_build: int | None) -> None:
+        self.warm_requested.append(target_build)
+
+
 @pytest.fixture
 def settings(tmp_path) -> Settings:
     return Settings(
@@ -76,6 +106,21 @@ def name_index() -> FakeNameIndex:
 
 
 @pytest.fixture
+def poi_index() -> FakePoiIndex:
+    return FakePoiIndex(
+        matches=[
+            {
+                "name": "Mabon Waypoint",
+                "type": "waypoint",
+                "chat_link": "[&BDoBAAA=]",
+                "map": "Caledon Forest",
+                "continent": "Tyria",
+            }
+        ]
+    )
+
+
+@pytest.fixture
 async def http_client():
     async with httpx.AsyncClient() as client:
         yield client
@@ -87,8 +132,8 @@ def wiki_client(http_client, cache, settings) -> WikiClient:
 
 
 @pytest.fixture
-def gw2_client(http_client, cache, name_index, settings) -> Gw2ApiClient:
-    return Gw2ApiClient(http_client, cache, name_index, settings)
+def gw2_client(http_client, cache, name_index, poi_index, settings) -> Gw2ApiClient:
+    return Gw2ApiClient(http_client, cache, name_index, poi_index, settings)
 
 
 @pytest.fixture

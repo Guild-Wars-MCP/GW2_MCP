@@ -1,0 +1,188 @@
+"""/ask and /about handlers with duck-typed fakes — no gateway, no discord objects."""
+
+from __future__ import annotations
+
+import asyncio
+
+from gw2mcp.agent.adapters.discord_bot import BotDeps, handle_about, handle_ask
+from gw2mcp.agent.adapters.discord_render import DISCORD_MESSAGE_LIMIT, ERROR_TEXT
+from gw2mcp.agent.gating import Verdict
+from gw2mcp.agent.types import Answer, Citation, RunTrace
+
+
+class FakeUser:
+    id = 12345
+
+
+class FakeResponse:
+    def __init__(self) -> None:
+        self.deferred_kwargs = None
+
+    async def defer(self, **kwargs) -> None:
+        self.deferred_kwargs = kwargs
+
+
+class FakeFollowup:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def send(self, **kwargs) -> None:
+        self.sent.append(kwargs)
+
+
+class FakeInteraction:
+    def __init__(self, guild_id: int | None = 67890) -> None:
+        self.user = FakeUser()
+        self.guild_id = guild_id
+        self.response = FakeResponse()
+        self.followup = FakeFollowup()
+        self.edits: list[str] = []
+
+    async def edit_original_response(self, *, content: str) -> None:
+        self.edits.append(content)
+
+
+class FakeGate:
+    def __init__(self, verdict: Verdict = Verdict.ALLOW) -> None:
+        self.verdict = verdict
+        self.checks: list[tuple] = []
+
+    async def check(self, pool, user_id, guild_id) -> Verdict:
+        self.checks.append((user_id, guild_id))
+        return self.verdict
+
+
+class FakePoolHandle:
+    async def get(self):
+        return None
+
+    async def aclose(self) -> None:
+        pass
+
+
+def _answer(text: str, citations: list[Citation] | None = None) -> Answer:
+    return Answer(
+        text=text,
+        citations=citations or [],
+        trace=RunTrace(question="q", model_id="test-model"),
+    )
+
+
+class FakeAgentCore:
+    def __init__(self, text: str = "The answer.", raises: bool = False) -> None:
+        self._text = text
+        self._raises = raises
+        self.contexts: list = []
+        self.concurrent = 0
+        self.max_concurrent = 0
+
+    async def ask(self, question, user_context=None) -> Answer:
+        if self._raises:
+            raise RuntimeError("boom")
+        self.contexts.append(user_context)
+        self.concurrent += 1
+        self.max_concurrent = max(self.max_concurrent, self.concurrent)
+        await asyncio.sleep(0.01)
+        self.concurrent -= 1
+        return _answer(self._text)
+
+
+def _deps(settings, gate=None, agent=None) -> BotDeps:
+    return BotDeps(
+        gate=gate or FakeGate(),
+        pool=FakePoolHandle(),
+        agent=agent or FakeAgentCore(),
+        settings=settings,
+    )
+
+
+async def test_ask_defers_ephemeral_and_answers(settings):
+    interaction = FakeInteraction()
+    agent = FakeAgentCore()
+    await handle_ask(interaction, "what is a quaggan?", _deps(settings, agent=agent))
+
+    assert interaction.response.deferred_kwargs["ephemeral"] is True
+    assert interaction.edits == ["The answer."]
+    assert interaction.followup.sent == []
+    ctx = agent.contexts[0]
+    assert ctx.user_id == "12345"
+    assert ctx.guild_id == "67890"
+
+
+async def test_ask_in_dm_passes_none_guild(settings):
+    interaction = FakeInteraction(guild_id=None)
+    agent = FakeAgentCore()
+    await handle_ask(interaction, "q", _deps(settings, agent=agent))
+    assert agent.contexts[0].guild_id is None
+
+
+async def test_gate_denial_skips_agent(settings):
+    interaction = FakeInteraction()
+    agent = FakeAgentCore()
+    deps = _deps(settings, gate=FakeGate(Verdict.USER_RATE_LIMITED), agent=agent)
+    await handle_ask(interaction, "q", deps)
+
+    assert agent.contexts == []
+    assert len(interaction.edits) == 1
+    assert "Slow down" in interaction.edits[0]
+
+
+async def test_long_answer_splits_into_followups(settings):
+    long_text = "\n\n".join("word " * 100 for _ in range(12))
+    agent = FakeAgentCore(text=long_text)
+    interaction = FakeInteraction()
+    await handle_ask(interaction, "q", _deps(settings, agent=agent))
+
+    assert len(interaction.edits) == 1
+    assert interaction.followup.sent, "long answers continue in followups"
+    for call in interaction.followup.sent:
+        assert call["ephemeral"] is True
+        assert len(call["content"]) <= DISCORD_MESSAGE_LIMIT
+
+
+async def test_agent_failure_yields_friendly_error(settings):
+    interaction = FakeInteraction()
+    await handle_ask(interaction, "q", _deps(settings, agent=FakeAgentCore(raises=True)))
+    assert interaction.edits == [ERROR_TEXT]
+
+
+async def test_same_user_serialized_different_users_concurrent(settings):
+    # Same user: the per-user lock serializes the gate+ask critical section.
+    agent = FakeAgentCore()
+    deps = _deps(settings, agent=agent)
+    await asyncio.gather(
+        handle_ask(FakeInteraction(), "q1", deps),
+        handle_ask(FakeInteraction(), "q2", deps),
+    )
+    assert agent.max_concurrent == 1
+
+    # Different users: no cross-user serialization.
+    agent2 = FakeAgentCore()
+    deps2 = _deps(settings, agent=agent2)
+
+    class OtherUser(FakeInteraction):
+        def __init__(self):
+            super().__init__()
+            self.user = type("U", (), {"id": 99999})()
+
+    await asyncio.gather(
+        handle_ask(FakeInteraction(), "q1", deps2),
+        handle_ask(OtherUser(), "q2", deps2),
+    )
+    assert agent2.max_concurrent == 2
+
+
+async def test_about_is_ephemeral_with_attribution():
+    sent: list[dict] = []
+
+    class AboutResponse:
+        async def send_message(self, content, *, ephemeral):
+            sent.append({"content": content, "ephemeral": ephemeral})
+
+    interaction = type("I", (), {"response": AboutResponse()})()
+    await handle_about(interaction)
+
+    assert len(sent) == 1
+    assert sent[0]["ephemeral"] is True
+    assert "GFDL" in sent[0]["content"]
+    assert "Not affiliated" in sent[0]["content"]

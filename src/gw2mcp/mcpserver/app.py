@@ -18,8 +18,8 @@ INSTRUCTIONS = (
     "Tools for answering Guild Wars 2 questions from authoritative sources: "
     "the official wiki (wiki_search, wiki_get_page, get_event_timer for meta "
     "event / world boss schedules) and the official game API (items, skills, "
-    "live trading-post prices, daily fractals). Cite wiki page URLs when "
-    "using wiki content."
+    "live trading-post prices, daily fractals, waypoint/POI chat codes via "
+    "search_waypoints). Cite wiki page URLs when using wiki content."
 )
 
 

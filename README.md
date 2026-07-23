@@ -9,22 +9,24 @@ Two components, one repo:
 
 - **MCP tool server** (`gw2mcp-server`) — a [FastMCP](https://gofastmcp.com)
   server exposing wiki search/fetch and GW2 API tools (items, skills, live
-  trading-post prices, daily fractals) to *any* MCP client: Claude
-  Desktop/Code, ChatGPT, Gemini, or our own agent.
-- **Agent core + REPL** (`gw2mcp-repl`) — the Anthropic tool-use loop that
-  turns "question in" into "grounded answer + citations out". Transport-
-  agnostic: the terminal REPL today, a Discord adapter in Phase 2.
+  trading-post prices, daily fractals, event timers, waypoint/POI chat
+  codes) to *any* MCP client:
+  Claude Desktop/Code, ChatGPT, Gemini, or our own agent.
+- **Agent core + adapters** (`gw2mcp-repl`, `gw2mcp-discord`) — the Anthropic
+  tool-use loop that turns "question in" into "grounded answer + citations
+  out". Transport-agnostic: a terminal REPL and a Discord bot share the same
+  core.
 
 ```
-REPL / (Discord later)          any MCP client (Claude, ChatGPT, Gemini)
+REPL / Discord bot              any MCP client (Claude, ChatGPT, Gemini)
         │                                        │
    Agent core (Anthropic SDK)                    │
         │  MCP: in-memory (default) or HTTP      │  MCP: stdio or HTTP
         └────────────────┬───────────────────────┘
                  FastMCP server (gw2mcp)
-                 wiki_search · wiki_get_page · search_items · get_item
-                 get_item_prices · search_skills · get_skill · get_build_id
-                 get_daily_fractals
+                 wiki_search · wiki_get_page · get_event_timer · search_items
+                 get_item · get_item_prices · search_skills · get_skill
+                 get_build_id · get_daily_fractals · search_waypoints
                           │
                  Supabase Postgres (TTL cache · name index · run traces)
 ```
@@ -58,6 +60,48 @@ To point an external MCP client at the server, use stdio config
 
 To run the agent against a separately running server instead of in-process,
 set `MCP_SERVER_URL` in `.env`.
+
+## Discord bot
+
+The Discord adapter (spec §6.5–6.6) runs the same agent core behind two slash
+commands: `/gw2 question:<text>` (defers ephemerally, then edits the answer
+in, splitting across follow-ups past Discord's 2000-char limit) and `/about`.
+Per-user (5/10 min) and per-guild (30/hour) rate limits plus a global monthly
+budget kill-switch ($50 default, summed across **all** runs including REPL and
+eval) are enforced as aggregate queries over `run_traces` — fail-closed: if
+Postgres is unreachable, the bot declines to answer rather than run unmetered.
+
+### Discord application setup (once per environment)
+
+Dev and prod are **separate Discord applications** so guild-scoped dev
+commands never collide with global prod ones.
+
+1. Create an application at the [Discord Developer Portal](https://discord.com/developers/applications)
+   → **Bot** tab → Reset Token → put it in `.env` as `DISCORD_TOKEN`.
+   No privileged intents are needed (slash commands only — leave presence,
+   server members, and message content **off**).
+2. For dev: enable Developer Mode in your Discord client, right-click your
+   test server → Copy Server ID → set `DISCORD_DEV_GUILD_ID` in `.env`.
+   Commands sync instantly to that guild. For prod: leave it unset —
+   commands register globally (first propagation can take up to an hour).
+3. Invite the bot with (replace `<APP_ID>` from the portal's General
+   Information page):
+
+   ```
+   https://discord.com/api/oauth2/authorize?client_id=<APP_ID>&scope=bot%20applications.commands&permissions=2048
+   ```
+
+   `permissions=2048` is just Send Messages; interaction replies work even
+   without it, keeping the permission footprint minimal.
+
+### Run
+
+```sh
+uv run gw2mcp-discord     # requires DISCORD_TOKEN in .env, local Supabase running
+```
+
+Rate-limit and budget knobs (`RATE_LIMIT_*`, `MONTHLY_BUDGET_USD`) are
+documented in `.env.example`.
 
 ## Eval
 
@@ -93,7 +137,8 @@ uv run pytest            # fully offline: respx-mocked HTTP, in-memory MCP, fake
 
 Every run writes one JSON line to `logs/runs.jsonl` (every tool call, tokens,
 cost, latency) and a queryable row to the `run_traces` table in Postgres —
-the table Phase 2 rate limits and the budget kill-switch will aggregate over.
+the table the Discord adapter's rate limits and budget kill-switch aggregate
+over (`src/gw2mcp/agent/gating.py`).
 
 ## Politeness & attribution
 

@@ -9,6 +9,7 @@ import httpx
 from gw2mcp.common.settings import Settings
 from gw2mcp.mcpserver.cache import CacheRepo, cached_call
 from gw2mcp.mcpserver.nameindex import NameIndexRepo
+from gw2mcp.mcpserver.poi_index import PoiIndexRepo
 
 _DAILY_FRACTALS_CATEGORY = 88  # /v2/achievements/categories id for "Daily Fractals"
 
@@ -23,11 +24,13 @@ class Gw2ApiClient:
         http: httpx.AsyncClient,
         cache: CacheRepo,
         name_index: NameIndexRepo,
+        poi_index: PoiIndexRepo,
         settings: Settings,
     ) -> None:
         self._http = http
         self._cache = cache
         self._names = name_index
+        self._pois = poi_index
         self._settings = settings
 
     async def _get(self, path: str, **params: Any) -> Any:
@@ -89,6 +92,32 @@ class Gw2ApiClient:
                     f" ({status['indexed_count']}/{status['total_count'] or '?'} indexed)."
                     f" Partial matches below; if you know the numeric id, use it directly,"
                     f" or try the wiki instead."
+                ),
+                "matches": matches,
+            }
+        return {"status": "ok", "matches": matches}
+
+    async def search_waypoints(self, name: str) -> dict:
+        """Name->chat-code lookup for waypoints/landmarks via the local POI
+        index. Build-scoped: a game-build change marks the index stale and
+        triggers a background rebuild (new maps' waypoints appear on their
+        own). If the GW2 API is unreachable, the local index still answers."""
+        try:
+            build: int | None = await self.get_build_id()
+        except Gw2ApiError:
+            build = None
+        status = await self._pois.status(build)
+        matches = await self._pois.lookup(name)
+        if not status["populated"]:
+            self._pois.ensure_warm(build)
+            return {
+                "status": "index_warming",
+                "detail": (
+                    "The waypoint/landmark index is being built or refreshed"
+                    f" ({status['indexed_count']}/{status['total_count'] or '?'}"
+                    " map floors crawled). Partial matches below; retry shortly,"
+                    " or fetch the zone's wiki page — its waypoint listings"
+                    " include chat codes."
                 ),
                 "matches": matches,
             }

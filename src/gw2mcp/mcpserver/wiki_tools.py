@@ -39,9 +39,14 @@ def register_wiki_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         """Fetch a Guild Wars 2 wiki page as cleaned plain text.
 
         Returns {title, url, text, truncated}. Infobox stats are preserved as
-        "name: value" lines. Redirects are followed. If `truncated` is true,
-        the page was cut at a size limit. Cite the returned url when you use
-        facts from this page.
+        "name: value" lines. Skill/trait facts show the wiki's own computed
+        values with game-mode labels, e.g. "Damage: 646 (1.6) [PvE]" — the
+        flat number is the level-80 exotic tooltip value, the parenthesized
+        one the coefficient. Waypoint and point-of-interest listings include
+        in-game chat codes like "[&BDoBAAA=]" — relay them verbatim when
+        directing a player somewhere. Redirects are followed. If `truncated`
+        is true, the page was cut at a size limit. Cite the returned url when
+        you use facts from this page.
         """
         deps = await holder.get()
         return await _guard(deps.wiki.get_page(title))
@@ -57,8 +62,10 @@ def register_wiki_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         "battle for the jade sea", "tequatl", "dragon's end"). Returns
         matched events with up to `count` upcoming occurrences each:
         start_utc, start_unix (Unix epoch seconds), duration_minutes,
-        starts_in_minutes, and in_progress. If nothing matches, the error
-        lists valid zone names to retry with.
+        starts_in_minutes, and in_progress. Matches may also carry `chatlink`,
+        an in-game chat code for the event's location (e.g. "[&BKIMAAA=]") —
+        relay it verbatim so players can paste it into the game. If nothing
+        matches, the error lists valid zone names to retry with.
         """
         deps = await holder.get()
         data = await _guard(deps.wiki.event_timer_data())

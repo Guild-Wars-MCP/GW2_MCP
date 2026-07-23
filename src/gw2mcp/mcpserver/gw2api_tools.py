@@ -62,6 +62,22 @@ def register_gw2api_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         return await _guard(deps.gw2.get_skill(skill_id))
 
     @mcp.tool
+    async def search_waypoints(name: str) -> dict:
+        """Find GW2 waypoint and landmark (point of interest) chat codes and
+        map locations by (partial) name.
+
+        Returns {status, matches: [{name, type, chat_link, map, continent}]}.
+        `chat_link` is a copy-pasteable in-game chat code, e.g. "[&BDoBAAA=]"
+        — players paste it into the chat window to locate the spot on their
+        map. Always relay it verbatim when telling a player about a waypoint
+        or landmark. If status is "index_warming" the local index is still
+        being built or refreshed for the current game build — partial matches
+        are included; retry shortly for full coverage.
+        """
+        deps = await holder.get()
+        return await _guard(deps.gw2.search_waypoints(name))
+
+    @mcp.tool
     async def get_build_id() -> dict:
         """Fetch the current game build number (useful to note data freshness)."""
         deps = await holder.get()

@@ -20,6 +20,7 @@ EXPECTED_TOOLS = {
     "get_skill",
     "get_build_id",
     "get_daily_fractals",
+    "search_waypoints",
 }
 
 
@@ -53,6 +54,16 @@ async def test_tool_error_surfaces_honestly(server_deps):
     async with Client(server) as client:
         with pytest.raises(Exception, match="not found"):
             await client.call_tool("wiki_get_page", {"title": "Nope"})
+
+
+@respx.mock
+async def test_search_waypoints_roundtrip(server_deps):
+    respx.get("https://api.guildwars2.com/v2/build").respond(json={"id": 155000})
+    server = create_server(server_deps)
+    async with Client(server) as client:
+        result = await client.call_tool("search_waypoints", {"name": "mabon"})
+    assert result.data["status"] == "ok"
+    assert result.data["matches"][0]["chat_link"] == "[&BDoBAAA=]"
 
 
 @respx.mock

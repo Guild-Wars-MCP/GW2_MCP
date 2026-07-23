@@ -12,25 +12,15 @@ import asyncio
 import logging
 
 from gw2mcp.agent.core import AgentCore
-from gw2mcp.agent.mcp_client import AgentMcpClient
+from gw2mcp.agent.mcp_client import build_client_factory
 from gw2mcp.common.logging import setup_logging
 from gw2mcp.common.settings import get_settings
-
-
-def _client_factory(settings):
-    if settings.mcp_server_url:
-        url = settings.mcp_server_url
-        return lambda: AgentMcpClient.from_http(url)
-    from gw2mcp.mcpserver.app import create_server
-
-    server = create_server()
-    return lambda: AgentMcpClient.from_inmemory(server)
 
 
 async def _run() -> None:
     setup_logging(logging.WARNING)
     settings = get_settings()
-    core = AgentCore(settings, _client_factory(settings))
+    core = AgentCore(settings, build_client_factory(settings))
 
     transport = settings.mcp_server_url or "in-memory"
     print(f"GW2 Answers REPL — model={settings.model_id} mcp={transport}")

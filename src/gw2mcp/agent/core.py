@@ -23,7 +23,7 @@ from gw2mcp.agent.prompts import CURRENT_SYSTEM_PROMPT
 from gw2mcp.agent.toolcall import AgentToolExecutor
 from gw2mcp.agent.tracelog import persist_run_trace, write_json_line
 from gw2mcp.agent.types import Answer, Citation, LLMCallRecord, RunTrace, UserContext
-from gw2mcp.common.db import create_pool
+from gw2mcp.common.db import LazyPool
 from gw2mcp.common.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -49,15 +49,17 @@ class AgentCore:
         settings: Settings,
         mcp_client_factory: Callable[[], AgentMcpClient],
         anthropic_client: AsyncAnthropic | None = None,
+        pool: LazyPool | None = None,
     ) -> None:
         self._settings = settings
         self._client_factory = mcp_client_factory
         self._anthropic = anthropic_client or AsyncAnthropic(
             api_key=settings.anthropic_api_key or None
         )
-        self._pool = None
-        self._pool_failed = False
-        self._pool_lock = asyncio.Lock()
+        # An injected pool is shared (the Discord adapter's admission gate
+        # reads the same run_traces this writes) and owned by the injector.
+        self._pool = pool or LazyPool(settings.database_url, max_size=2)
+        self._owns_pool = pool is None
 
     async def ask(self, question: str, user_context: UserContext | None = None) -> Answer:
         user = user_context or UserContext()
@@ -229,23 +231,10 @@ class AgentCore:
             write_json_line(trace, self._settings.run_log_path)
         except Exception:
             logger.exception("failed to write run log line")
-        pool = await self._get_pool()
+        pool = await self._pool.get()
         if pool is not None:
             await persist_run_trace(pool, trace)
 
-    async def _get_pool(self):
-        if self._pool is None and not self._pool_failed:
-            async with self._pool_lock:
-                if self._pool is None and not self._pool_failed:
-                    try:
-                        self._pool = await create_pool(
-                            self._settings.database_url, max_size=2
-                        )
-                    except Exception:
-                        self._pool_failed = True
-                        logger.exception("run-trace DB unavailable; JSONL logging only")
-        return self._pool
-
     async def aclose(self) -> None:
-        if self._pool is not None:
-            await self._pool.close()
+        if self._owns_pool:
+            await self._pool.aclose()

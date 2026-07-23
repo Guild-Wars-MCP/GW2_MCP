@@ -18,6 +18,7 @@ from gw2mcp.common.settings import Settings, get_settings
 from gw2mcp.mcpserver.cache import CacheRepo, PostgresCacheRepo
 from gw2mcp.mcpserver.gw2api_client import Gw2ApiClient
 from gw2mcp.mcpserver.nameindex import NameIndexRepo
+from gw2mcp.mcpserver.poi_index import PoiIndexRepo
 from gw2mcp.mcpserver.ratelimit import AsyncRateLimiter
 from gw2mcp.mcpserver.wiki_client import WikiClient
 
@@ -44,7 +45,8 @@ class ServerDeps:
         limiter = AsyncRateLimiter(settings.wiki_rate_per_sec)
         wiki = WikiClient(http, cache, limiter, settings)
         names = NameIndexRepo(pool, http, settings)
-        gw2 = Gw2ApiClient(http, cache, names, settings)
+        pois = PoiIndexRepo(pool, http, settings)
+        gw2 = Gw2ApiClient(http, cache, names, pois, settings)
         return cls(settings=settings, pool=pool, http=http, cache=cache, wiki=wiki, gw2=gw2)
 
     async def aclose(self) -> None:

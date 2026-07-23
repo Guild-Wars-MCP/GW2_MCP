@@ -46,6 +46,44 @@ async def test_search_by_name_warming(gw2_client, name_index):
 
 
 @respx.mock
+async def test_search_waypoints_populated(gw2_client):
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    result = await gw2_client.search_waypoints("mabon")
+    assert result["status"] == "ok"
+    match = result["matches"][0]
+    assert match["chat_link"] == "[&BDoBAAA=]"
+    assert match["map"] == "Caledon Forest"
+
+
+@respx.mock
+async def test_search_waypoints_warming(gw2_client, poi_index):
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    poi_index.populated = False
+    result = await gw2_client.search_waypoints("mabon")
+    assert result["status"] == "index_warming"
+    assert poi_index.warm_requested == [155000]
+    assert result["matches"][0]["name"] == "Mabon Waypoint"  # honest partial answer
+
+
+@respx.mock
+async def test_search_waypoints_stale_build_triggers_rewarm(gw2_client, poi_index):
+    # Index built at 155000; a new game build marks it stale.
+    respx.get(f"{API}/build").respond(json={"id": 155001})
+    result = await gw2_client.search_waypoints("mabon")
+    assert result["status"] == "index_warming"
+    assert poi_index.warm_requested == [155001]
+    assert result["matches"]  # stale rows still served while rebuilding
+
+
+@respx.mock
+async def test_search_waypoints_api_down_serves_local_index(gw2_client):
+    respx.get(f"{API}/build").respond(status_code=503)
+    result = await gw2_client.search_waypoints("mabon")
+    assert result["status"] == "ok"
+    assert result["matches"][0]["chat_link"] == "[&BDoBAAA=]"
+
+
+@respx.mock
 async def test_api_error_is_honest(gw2_client):
     respx.get(f"{API}/build").respond(status_code=503)
     with pytest.raises(Gw2ApiError, match="503"):

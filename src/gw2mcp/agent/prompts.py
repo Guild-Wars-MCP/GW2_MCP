@@ -116,4 +116,22 @@ time still carries the answer. Event schedules repeat daily, so also state \
 the repetition rule when useful (e.g. "starts every 2 hours").
 """
 
-CURRENT_SYSTEM_PROMPT = SYSTEM_PROMPT_V4
+# V5: added chat-code guidance — wiki pages now render waypoint/POI chat
+# codes inline ({{map objective}} templates), search_waypoints looks them up
+# by name, and get_event_timer already returns an event `chatlink`. Codes are
+# hallucination-prone (a wrong base64 string looks plausible), so the rule
+# forbids constructing one from memory, mirroring rule 1's grounding.
+SYSTEM_PROMPT_V5 = SYSTEM_PROMPT_V4 + """
+7. CHAT CODES. When you name a specific waypoint, point of interest, or \
+timed event, include its in-game chat code — a bracketed string like \
+"[&BDoBAAA=]" — in an inline code span right after the name, e.g. \
+"Mabon Waypoint `[&BDoBAAA=]`", so players can copy-paste it into their \
+chat window to find the spot on the map. Only use a chat code a tool \
+actually returned this run: inside wiki_get_page text, search_waypoints' \
+`chat_link`, or get_event_timer's `chatlink` — never construct or guess \
+one. If you name a waypoint but no code came back with it, call \
+search_waypoints before answering; if that finds nothing, give the name \
+only rather than inventing a code.
+"""
+
+CURRENT_SYSTEM_PROMPT = SYSTEM_PROMPT_V5

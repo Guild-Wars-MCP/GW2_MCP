@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Callable
 
 from fastmcp import Client, FastMCP
+
+from gw2mcp.common.settings import Settings
 
 
 class AgentMcpClient:
@@ -54,3 +56,15 @@ class AgentMcpClient:
             return data if isinstance(data, str) else json.dumps(data, default=str)
         parts = [c.text for c in result.content if hasattr(c, "text")]
         return "\n".join(parts)
+
+
+def build_client_factory(settings: Settings) -> Callable[[], AgentMcpClient]:
+    """The transport policy shared by every local adapter (REPL, Discord):
+    HTTP if MCP_SERVER_URL is set, else an in-process server."""
+    if settings.mcp_server_url:
+        url = settings.mcp_server_url
+        return lambda: AgentMcpClient.from_http(url)
+    from gw2mcp.mcpserver.app import create_server
+
+    server = create_server()
+    return lambda: AgentMcpClient.from_inmemory(server)
