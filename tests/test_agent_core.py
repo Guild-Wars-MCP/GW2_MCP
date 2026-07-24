@@ -1,18 +1,20 @@
-"""Agent loop end to end, fully offline: respx mocks both the Anthropic API and
-the wiki; the MCP server runs over the real in-memory transport."""
+"""Agent loop end to end, provider-agnostic: a scripted FakeProvider drives the
+loop while respx mocks the wiki; the MCP server runs over the real in-memory
+transport. Provider wire formats are covered by tests/test_provider_*.py."""
 
 import json
 from pathlib import Path
 
 import httpx
+import pytest
 import respx
-from anthropic import AsyncAnthropic
 
 from gw2mcp.agent.core import AgentCore
 from gw2mcp.agent.mcp_client import AgentMcpClient
 from gw2mcp.mcpserver.app import create_server
 
-ANTHROPIC_API = "https://api.anthropic.com/v1/messages"
+from conftest import FakeProvider, llm_refusal, llm_text, llm_tool_use
+
 WIKI_API = "https://wiki.guildwars2.com/api.php"
 
 PAGE_JSON = {
@@ -26,51 +28,21 @@ FINAL_TEXT = (
 )
 
 
-def _msg(content: list[dict], stop_reason: str) -> dict:
-    return {
-        "id": "msg_test",
-        "type": "message",
-        "role": "assistant",
-        "model": "claude-sonnet-5",
-        "content": content,
-        "stop_reason": stop_reason,
-        "stop_sequence": None,
-        "usage": {"input_tokens": 1000, "output_tokens": 200},
-    }
-
-
-def _tool_use() -> dict:
-    return {
-        "type": "tool_use",
-        "id": "tu_1",
-        "name": "wiki_get_page",
-        "input": {"title": "Skyscale"},
-    }
-
-
-def _core(settings, server_deps) -> AgentCore:
+def _core(settings, server_deps, provider: FakeProvider) -> AgentCore:
     server = create_server(server_deps)
     return AgentCore(
         settings,
         lambda: AgentMcpClient.from_inmemory(server),
-        anthropic_client=AsyncAnthropic(api_key="test-key"),
+        provider=provider,
     )
 
 
 @respx.mock
 async def test_tool_round_then_grounded_answer(settings, server_deps):
     respx.get(WIKI_API).respond(json=PAGE_JSON)
-    responses = iter(
-        [
-            _msg([_tool_use()], "tool_use"),
-            _msg([{"type": "text", "text": FINAL_TEXT}], "end_turn"),
-        ]
-    )
-    respx.post(ANTHROPIC_API).mock(
-        side_effect=lambda request: httpx.Response(200, json=next(responses))
-    )
+    provider = FakeProvider([llm_tool_use(), llm_text(FINAL_TEXT)])
 
-    core = _core(settings, server_deps)
+    core = _core(settings, server_deps, provider)
     try:
         answer = await core.ask("How do I get a skyscale?")
     finally:
@@ -83,35 +55,93 @@ async def test_tool_round_then_grounded_answer(settings, server_deps):
     assert [c.url for c in answer.citations] == ["https://wiki.guildwars2.com/wiki/Skyscale"]
 
     trace = answer.trace
+    assert trace.provider == "anthropic"
     assert trace.rounds_used == 2
     assert [t.name for t in trace.tool_calls] == ["wiki_get_page"]
     assert trace.input_tokens == 2000 and trace.output_tokens == 400
     assert trace.cost_usd is not None and trace.cost_usd > 0
     assert not trace.timed_out and not trace.hit_round_cap
 
+    # The loop treats history entries as opaque: round 2's history must contain
+    # the provider's raw_message and its tool_result encoding, verbatim.
+    second_history = provider.sent_histories[1]
+    assert second_history[1] == llm_tool_use().raw_message
+    assert second_history[2]["role"] == "tool_result"
+
     log_lines = Path(settings.run_log_path).read_text().strip().splitlines()
-    assert json.loads(log_lines[-1])["run_id"] == trace.run_id
+    last = json.loads(log_lines[-1])
+    assert last["run_id"] == trace.run_id
+    assert last["provider"] == "anthropic"
+
+
+@respx.mock
+async def test_progress_callback_fires_once_per_tool_round(settings, server_deps):
+    respx.get(WIKI_API).respond(json=PAGE_JSON)
+    provider = FakeProvider([llm_tool_use(), llm_tool_use(), llm_text(FINAL_TEXT)])
+    events = []
+
+    async def on_progress(progress):
+        events.append(progress)
+
+    core = _core(settings, server_deps, provider)
+    try:
+        answer = await core.ask("How do I get a skyscale?", on_progress=on_progress)
+    finally:
+        await core.aclose()
+
+    assert "flying mount" in answer.text
+    assert [e.round_no for e in events] == [1, 2]
+    assert events[0].max_rounds == settings.max_tool_rounds
+    assert events[0].tool_calls == [("wiki_get_page", {"title": "Skyscale"})]
+    # Fires before the round's tools execute: round 1 has read nothing yet,
+    # round 2 has round 1's page.
+    assert events[0].pages_read == 0
+    assert events[1].pages_read == 1
+
+
+@respx.mock
+async def test_progress_callback_error_never_breaks_answer(settings, server_deps):
+    respx.get(WIKI_API).respond(json=PAGE_JSON)
+    provider = FakeProvider([llm_tool_use(), llm_text(FINAL_TEXT)])
+
+    async def on_progress(progress):
+        raise RuntimeError("progress boom")
+
+    core = _core(settings, server_deps, provider)
+    try:
+        answer = await core.ask("How do I get a skyscale?", on_progress=on_progress)
+    finally:
+        await core.aclose()
+
+    assert "flying mount" in answer.text
+    assert answer.trace.error is None
+
+
+async def test_no_progress_events_for_text_only_answer(settings, server_deps):
+    provider = FakeProvider([llm_text("Just an answer. <sources>[]</sources>")])
+    events = []
+
+    async def on_progress(progress):
+        events.append(progress)
+
+    core = _core(settings, server_deps, provider)
+    try:
+        await core.ask("q", on_progress=on_progress)
+    finally:
+        await core.aclose()
+
+    assert events == []
 
 
 @respx.mock
 async def test_round_cap_triggers_wrapup_answer(settings, server_deps):
     respx.get(WIKI_API).respond(json=PAGE_JSON)
+    provider = FakeProvider(
+        [llm_tool_use()] * settings.max_tool_rounds,
+        wrapup_response=llm_text("Best partial answer. <sources>[]</sources>"),
+    )
 
-    def responder(request):
-        body = json.loads(request.content)
-        if body.get("tool_choice", {}).get("type") == "none":
-            return httpx.Response(
-                200,
-                json=_msg(
-                    [{"type": "text", "text": "Best partial answer. <sources>[]</sources>"}],
-                    "end_turn",
-                ),
-            )
-        return httpx.Response(200, json=_msg([_tool_use()], "tool_use"))
-
-    respx.post(ANTHROPIC_API).mock(side_effect=responder)
-
-    core = _core(settings, server_deps)
+    core = _core(settings, server_deps, provider)
     try:
         answer = await core.ask("Endless question")
     finally:
@@ -138,9 +168,9 @@ async def test_wall_clock_bounds_tool_execution(settings, server_deps):
         return httpx.Response(200, json=PAGE_JSON)
 
     respx.get(WIKI_API).mock(side_effect=slow_wiki)
-    respx.post(ANTHROPIC_API).respond(json=_msg([_tool_use()], "tool_use"))
+    provider = FakeProvider([llm_tool_use()])
 
-    core = _core(fast_settings, server_deps)
+    core = _core(fast_settings, server_deps, provider)
     start = time.monotonic()
     try:
         answer = await core.ask("slow question")
@@ -152,11 +182,10 @@ async def test_wall_clock_bounds_tool_execution(settings, server_deps):
     assert "time limit" in answer.text
 
 
-@respx.mock
 async def test_refusal_stop_reason_handled(settings, server_deps):
-    respx.post(ANTHROPIC_API).respond(json=_msg([], "refusal"))
+    provider = FakeProvider([llm_refusal()])
 
-    core = _core(settings, server_deps)
+    core = _core(settings, server_deps, provider)
     try:
         answer = await core.ask("something the classifier declined")
     finally:
@@ -171,20 +200,14 @@ async def test_tool_failure_becomes_is_error_result(settings, server_deps):
     respx.get(WIKI_API).respond(
         json={"error": {"code": "missingtitle", "info": "no such page"}}
     )
-    responses = iter(
+    provider = FakeProvider(
         [
-            _msg([_tool_use()], "tool_use"),
-            _msg(
-                [{"type": "text", "text": "I couldn't find that page. <sources>[]</sources>"}],
-                "end_turn",
-            ),
+            llm_tool_use(arguments={"title": "Nonexistent Page"}),
+            llm_text("I couldn't find that page. <sources>[]</sources>"),
         ]
     )
-    respx.post(ANTHROPIC_API).mock(
-        side_effect=lambda request: httpx.Response(200, json=next(responses))
-    )
 
-    core = _core(settings, server_deps)
+    core = _core(settings, server_deps, provider)
     try:
         answer = await core.ask("Tell me about Nonexistent Page")
     finally:
@@ -193,3 +216,11 @@ async def test_tool_failure_becomes_is_error_result(settings, server_deps):
     assert answer.trace.tool_calls[0].is_error
     assert "couldn't find" in answer.text
     assert answer.trace.error is None  # tool failure degrades the run, never crashes it
+
+
+def test_unpriced_model_refuses_to_start(settings, server_deps):
+    """Fail-closed budget policy (spec §6.6): an unpriced (provider, model)
+    must crash at construction, not run invisibly to the $50 kill-switch."""
+    bad = settings.model_copy(update={"model_id": "some-future-model"})
+    with pytest.raises(RuntimeError, match="no pricing entry"):
+        _core(bad, server_deps, FakeProvider([]))

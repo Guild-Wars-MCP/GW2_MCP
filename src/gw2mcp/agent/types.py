@@ -1,10 +1,12 @@
-"""Structured results of an agent run (spec §6.1)."""
+"""Structured results of an agent run, plus the provider-neutral LLM shapes
+the loop programs against (spec §6.1)."""
 
 from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any, Literal
 
 
 @dataclass
@@ -37,10 +39,65 @@ class UserContext:
     guild_id: str | None = None
 
 
+@dataclass(frozen=True)
+class Progress:
+    """One research-status snapshot, emitted per tool round before the tools
+    run. Surface-agnostic: adapters own all rendering (spec
+    2026-07-24-discord-progress-edits)."""
+
+    round_no: int  # 1-based round that just requested tools
+    max_rounds: int
+    tool_calls: list[tuple[str, dict]]  # (name, loggable args) per call
+    pages_read: int
+
+
+StopReason = Literal["tool_use", "end_turn", "refusal"]
+
+
+@dataclass
+class ToolCall:
+    """One tool invocation requested by the model, provider-neutral."""
+
+    id: str
+    name: str
+    arguments: dict
+
+
+@dataclass
+class ToolResult:
+    """The outcome of one ToolCall, ready for the provider to encode."""
+
+    call_id: str
+    name: str
+    content: str
+    is_error: bool = False
+
+
+@dataclass
+class Usage:
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass
+class LLMResponse:
+    """One LLM turn, normalized. Every field is inspected by AgentCore's loop
+    except raw_message, which is opaque provider-native state appended straight
+    back into history — that opacity is what lets Anthropic thinking blocks
+    (and any future provider-side reasoning state) round-trip untouched."""
+
+    stop_reason: StopReason
+    text: str
+    tool_calls: list[ToolCall]
+    usage: Usage
+    raw_message: Any
+
+
 @dataclass
 class RunTrace:
     question: str
     model_id: str
+    provider: str = "anthropic"
     run_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     started_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     tool_calls: list[ToolCallRecord] = field(default_factory=list)

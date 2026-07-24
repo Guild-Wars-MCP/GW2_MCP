@@ -5,6 +5,7 @@ import time
 import httpx
 import pytest
 
+from gw2mcp.agent.types import LLMResponse, ToolCall, ToolResult, Usage
 from gw2mcp.common.settings import Settings
 from gw2mcp.mcpserver.deps import ServerDeps
 from gw2mcp.mcpserver.gw2api_client import Gw2ApiClient
@@ -25,6 +26,98 @@ class InMemoryCacheRepo:
 
     async def set(self, namespace: str, key: str, value, ttl_s: int) -> None:
         self.store[(namespace, key)] = (value, time.monotonic() + ttl_s)
+
+
+class FakeProvider:
+    """In-memory LLMProvider: loop-behavior tests script LLMResponse sequences
+    against it, decoupled from any provider's wire format (those are covered
+    by the per-provider contract tests in tests/test_provider_*.py).
+
+    Responses pop in order; when wrapup_response is set, any
+    tool_choice_none=True call (the round-cap wrapup path) returns it instead.
+    """
+
+    def __init__(
+        self,
+        responses: list[LLMResponse],
+        wrapup_response: LLMResponse | None = None,
+    ) -> None:
+        self._responses = list(responses)
+        self._wrapup = wrapup_response
+        self.sent_histories: list[list] = []
+
+    def user_message(self, text: str):
+        return {"role": "user", "content": text}
+
+    def tool_result_messages(self, results: list[ToolResult]) -> list:
+        return [
+            {
+                "role": "tool_result",
+                "call_id": r.call_id,
+                "content": r.content,
+                "is_error": r.is_error,
+            }
+            for r in results
+        ]
+
+    async def send(self, history, tools, *, system_prompt, tool_choice_none=False):
+        self.sent_histories.append(list(history))
+        if tool_choice_none and self._wrapup is not None:
+            return self._wrapup
+        return self._responses.pop(0)
+
+
+def llm_text(text: str) -> LLMResponse:
+    return LLMResponse(
+        stop_reason="end_turn",
+        text=text,
+        tool_calls=[],
+        usage=Usage(1000, 200),
+        raw_message={"role": "assistant", "content": text},
+    )
+
+
+def llm_tool_use(name: str = "wiki_get_page", arguments: dict | None = None) -> LLMResponse:
+    call = ToolCall(id="tu_1", name=name, arguments=arguments or {"title": "Skyscale"})
+    return LLMResponse(
+        stop_reason="tool_use",
+        text="",
+        tool_calls=[call],
+        usage=Usage(1000, 200),
+        raw_message={"role": "assistant", "content": f"<opaque tool_use {name}>"},
+    )
+
+
+# Shared by the per-provider wire-contract tests (tests/test_provider_*.py).
+TOOL_SCHEMAS = [
+    {
+        "name": "wiki_get_page",
+        "description": "Fetch a wiki page",
+        "input_schema": {"type": "object", "properties": {"title": {"type": "string"}}},
+    }
+]
+
+
+def oai_completion(message: dict, finish_reason: str) -> dict:
+    """A minimal OpenAI Chat Completions response body (also OpenRouter's shape)."""
+    return {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "test-model",
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+        "usage": {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200},
+    }
+
+
+def llm_refusal() -> LLMResponse:
+    return LLMResponse(
+        stop_reason="refusal",
+        text="",
+        tool_calls=[],
+        usage=Usage(1000, 200),
+        raw_message={"role": "assistant", "content": ""},
+    )
 
 
 class FakeNameIndex:

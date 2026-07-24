@@ -1,9 +1,10 @@
 """Single choke point for every tool call the agent makes.
 
-Responsibilities: timing + RunTrace records, error -> is_error tool_result
+Responsibilities: timing + RunTrace records, error -> is_error ToolResult
 conversion, citation telemetry (which wiki pages were actually fetched), and
 the inert v2 seam where per-user account keys would be injected without ever
-entering LLM context (spec §7).
+entering LLM context (spec §7). Provider-neutral: consumes ToolCall, produces
+ToolResult; the active LLM provider encodes results onto its own wire.
 """
 
 from __future__ import annotations
@@ -12,14 +13,16 @@ import json
 import time
 
 from gw2mcp.agent.mcp_client import AgentMcpClient
-from gw2mcp.agent.types import Citation, RunTrace, ToolCallRecord, UserContext
+from gw2mcp.agent.types import Citation, RunTrace, ToolCall, ToolCallRecord, ToolResult, UserContext
 
 # v2 seam: tools listed here get user-context secrets merged into their
 # arguments at execution time. Empty in v1 — nothing is ever injected.
 PERSONALIZED_TOOLS: set[str] = set()
 
 
-def _loggable_args(args: dict) -> dict:
+def loggable_args(args: dict) -> dict:
+    """Args safe to surface outside the tool layer: strips the _-prefixed
+    injected secrets (v2 seam). Shared by trace records and progress events."""
     return {k: v for k, v in args.items() if not k.startswith("_")}
 
 
@@ -32,17 +35,17 @@ class AgentToolExecutor:
         self._user = user_context
         self.citations_seen: list[Citation] = []
 
-    async def execute(self, tool_use) -> dict:
-        """Run one tool_use block; return the matching tool_result block."""
-        args = dict(tool_use.input or {})
-        if tool_use.name in PERSONALIZED_TOOLS:
+    async def execute(self, call: ToolCall) -> ToolResult:
+        """Run one requested tool call; return its ToolResult."""
+        args = dict(call.arguments or {})
+        if call.name in PERSONALIZED_TOOLS:
             # v2: args["_account_key"] = lookup(self._user) — never logged,
-            # never present in the tool's Anthropic-facing input_schema.
+            # never present in the tool's LLM-facing input_schema.
             pass
 
         start = time.monotonic()
         try:
-            content = await self._client.call_tool(tool_use.name, args)
+            content = await self._client.call_tool(call.name, args)
             is_error = False
         except Exception as exc:
             content = json.dumps({"error": str(exc)})
@@ -51,22 +54,17 @@ class AgentToolExecutor:
 
         self._trace.tool_calls.append(
             ToolCallRecord(
-                name=tool_use.name,
-                args=_loggable_args(args),
+                name=call.name,
+                args=loggable_args(args),
                 duration_ms=duration_ms,
                 is_error=is_error,
             )
         )
 
-        if not is_error and tool_use.name == "wiki_get_page":
+        if not is_error and call.name == "wiki_get_page":
             self._record_citation(content)
 
-        return {
-            "type": "tool_result",
-            "tool_use_id": tool_use.id,
-            "content": content,
-            "is_error": is_error,
-        }
+        return ToolResult(call_id=call.id, name=call.name, content=content, is_error=is_error)
 
     def _record_citation(self, content: str) -> None:
         try:

@@ -54,7 +54,7 @@ We are building an **agentic AI chatbot** that answers GW2 questions in natural 
 |---|---|---|
 | Language | **Python 3.12+** | User decision |
 | Discord | **discord.py** (app commands / slash) | Gateway model — no public URL needed (feasibility §9) |
-| LLM | **Anthropic Python SDK**, model **configurable via `MODEL_ID` env var** | Model choice deliberately left open; default to a Sonnet-class model. All code model-agnostic. |
+| LLM | **Provider-pluggable** (`LLM_PROVIDER` env var: `anthropic` \| `openai` \| `openrouter`), model via `MODEL_ID` | Anthropic SDK for Anthropic; `openai` SDK covers both OpenAI and OpenRouter (base-URL swap). Default anthropic + a Sonnet-class model. The loop is provider-agnostic (see §6.1 provider seam). |
 | HTTP | `httpx` (async) | Shared client, descriptive User-Agent |
 | Cache/persistence | **SQLite** (stdlib `sqlite3` or `aiosqlite`) | Single file; caches + rate-limit state |
 | Config/secrets | `.env` + environment variables (`python-dotenv` in dev) | Never commit secrets; `.env.example` in repo |
@@ -95,13 +95,15 @@ gw2bot/
 
 ### 6.1 Agent loop (`agent/core.py`)
 
-Standard Anthropic tool-use loop: send system prompt + user question + tool schemas → execute requested tools → feed results back → repeat until a final answer. Requirements:
+Standard tool-use loop: send system prompt + user question + tool schemas → execute requested tools → feed results back → repeat until a final answer. Requirements:
 
 - **Max 8 tool-call rounds** per question; on hitting the cap, answer with what's gathered or decline gracefully.
 - **Timeout:** hard 60 s wall-clock per question; return partial/decline on breach.
 - Return a structured `Answer { text, citations: [ {title, url} ], trace }` — the adapter decides rendering.
 - `RunTrace` records every tool call (name, args, duration), token usage per LLM call, computed cost, total latency. Logged as one JSON line per run.
 - The system prompt (in `prompts.py`) must enforce: answer **only** from tool results; always cite; decline "best build" questions with a pointer to community build sites; use wiki page titles as citation titles with full URLs; note when info may be outdated relative to game patches.
+
+**Provider seam (`agent/providers/`).** All wire-format knowledge lives behind an `LLMProvider` Protocol (`base.py`) with three adapters: `AnthropicProvider` and, sharing one OpenAI-compatible base class, `OpenAIProvider`/`OpenRouterProvider` (which differ only in client construction and the reasoning-knob shape — `reasoning_effort` string vs `reasoning: {effort}` object; `xhigh`/`max` clamp to `high` outside Anthropic). The loop consumes a normalized `LLMResponse {stop_reason, text, tool_calls, usage, raw_message}` and treats conversation history as **opaque, provider-owned** entries: it only appends what the active provider hands back (`raw_message`, `user_message(...)`, `tool_result_messages(...)`) and passes the list to that provider's next `send()`. That opacity is what lets Anthropic's adaptive-thinking blocks (and any provider-side reasoning state) round-trip untouched. `thinking` stays Anthropic-only; other providers ignore it.
 
 ### 6.2 Wiki tools (`tools/wiki.py`)
 
@@ -145,6 +147,7 @@ Single SQLite-backed TTL cache, keyed namespace:key, storing JSON. Namespaces: `
 
 - Per-user: 5 questions / 10 min (config). Per-guild: 30 / hour (config). Exceeding → ephemeral "slow down" message.
 - **Global monthly budget kill-switch:** configurable dollar cap (default $50); cost accounting from `RunTrace` accumulates in SQLite; at cap, bot answers with a "budget reached" notice instead of running the agent. This is P0 — it ships before the bot enters any real server.
+- **Fail-closed pricing:** cost accounting is keyed by `(provider, model)` in `agent/costs.py`; a pair with no pricing entry refuses to start (`AgentCore.__init__` raises) rather than running invisibly to the kill-switch. Adding a new model to `.env` therefore always requires deliberately pricing it first.
 
 ## 7. Security requirements (v1)
 

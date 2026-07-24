@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -10,18 +11,28 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    # Anthropic (agent core only; the MCP server never needs these)
+    # LLM provider (agent core only; the MCP server never needs these).
+    # MODEL_ID is interpreted by whichever provider is active — a bare model id
+    # for anthropic/openai, a vendor-prefixed id (anthropic/claude-sonnet-5)
+    # for openrouter. The (provider, model) pair must have a pricing entry in
+    # agent/costs.py or AgentCore refuses to start (fail-closed budget policy).
+    llm_provider: Literal["anthropic", "openai", "openrouter"] = "anthropic"
     anthropic_api_key: str = ""
+    openai_api_key: str = ""
+    openrouter_api_key: str = ""
     model_id: str = "claude-sonnet-5"
     max_tokens: int = 16_000
     max_tool_rounds: int = 8
     answer_timeout_s: float = 60.0
-    # "adaptive" | "off". Opus 4.7+ runs WITHOUT thinking when the parameter is
-    # omitted (unlike Sonnet 5, where adaptive is the default) — so send it
-    # explicitly. Set "off" only for models without adaptive support (Haiku 4.5).
+    # "adaptive" | "off". Anthropic-only; other providers ignore it. Opus 4.7+
+    # runs WITHOUT thinking when the parameter is omitted (unlike Sonnet 5,
+    # where adaptive is the default) — so send it explicitly. Set "off" only
+    # for models without adaptive support (Haiku 4.5).
     thinking: str = "adaptive"
-    # "" (API default, high) | low | medium | high | xhigh | max.
-    # Sent as output_config.effort when set; 4.6+ models only.
+    # "" (API default) | low | medium | high | xhigh | max.
+    # Anthropic: sent as output_config.effort (4.6+ models). OpenAI: mapped to
+    # reasoning_effort; OpenRouter: mapped to reasoning.effort — both clamp
+    # xhigh/max down to high (their scales stop there).
     effort: str = ""
 
     # Persistence — local Supabase Postgres, direct connection (not PostgREST)

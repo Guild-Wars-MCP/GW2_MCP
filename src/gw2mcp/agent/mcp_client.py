@@ -1,4 +1,4 @@
-"""Agent-side MCP connection: transport constructors + Anthropic schema mapping."""
+"""Agent-side MCP connection: transport constructors + neutral schema listing."""
 
 from __future__ import annotations
 
@@ -31,9 +31,10 @@ class AgentMcpClient:
     async def __aexit__(self, *exc) -> None:
         await self._client.__aexit__(*exc)
 
-    async def list_anthropic_tools(self) -> list[dict[str, Any]]:
-        # MCP tool schemas are already JSON Schema — the mapping to Anthropic's
-        # tools=[...] shape is a field rename, not a translation layer.
+    async def list_tool_schemas(self) -> list[dict[str, Any]]:
+        # MCP tool schemas are already JSON Schema; this neutral
+        # {name, description, input_schema} shape is what each LLM provider
+        # translates into its own tools wire format.
         tools = await self._client.list_tools()
         return [
             {

@@ -12,15 +12,15 @@ Two components, one repo:
   trading-post prices, daily fractals, event timers, waypoint/POI chat
   codes) to *any* MCP client:
   Claude Desktop/Code, ChatGPT, Gemini, or our own agent.
-- **Agent core + adapters** (`gw2mcp-repl`, `gw2mcp-discord`) — the Anthropic
-  tool-use loop that turns "question in" into "grounded answer + citations
-  out". Transport-agnostic: a terminal REPL and a Discord bot share the same
-  core.
+- **Agent core + adapters** (`gw2mcp-repl`, `gw2mcp-discord`) — the
+  provider-pluggable tool-use loop (Anthropic, OpenAI, or OpenRouter) that
+  turns "question in" into "grounded answer + citations out".
+  Transport-agnostic: a terminal REPL and a Discord bot share the same core.
 
 ```
 REPL / Discord bot              any MCP client (Claude, ChatGPT, Gemini)
         │                                        │
-   Agent core (Anthropic SDK)                    │
+   Agent core (Anthropic/OpenAI/OpenRouter)      │
         │  MCP: in-memory (default) or HTTP      │  MCP: stdio or HTTP
         └────────────────┬───────────────────────┘
                  FastMCP server (gw2mcp)
@@ -122,10 +122,16 @@ baseline against the ≥90% target.
 
 ## Model
 
-`MODEL_ID` env var, default **`claude-sonnet-5`** ($3/M input, $15/M output) —
-the current best price/quality Sonnet-class model per the spec's cost target
-(≤ $0.06/question). All agent code is model-agnostic; pricing for cost
-accounting lives in `src/gw2mcp/agent/costs.py`.
+`LLM_PROVIDER` env var picks the backend — `anthropic` (default), `openai`, or
+`openrouter` — and `MODEL_ID` names the model in that provider's naming
+(default **`claude-sonnet-5`**, $3/M input, $15/M output — the best
+price/quality Sonnet-class model per the spec's cost target of
+≤ $0.06/question; OpenRouter ids are vendor-prefixed, e.g.
+`anthropic/claude-sonnet-5`). The agent loop is provider-agnostic
+(`src/gw2mcp/agent/providers/`); pricing for cost accounting lives in
+`src/gw2mcp/agent/costs.py` and is keyed by `(provider, model)` — a pair
+without a pricing entry refuses to start (fail-closed, so nothing can spend
+invisibly to the monthly budget cap).
 
 ## Tests
 

@@ -32,13 +32,14 @@ def write_json_line(trace: RunTrace, path: str) -> None:
 async def persist_run_trace(pool: asyncpg.Pool, trace: RunTrace) -> None:
     try:
         await pool.execute(
-            "insert into run_traces (run_id, question, model_id, rounds_used,"
+            "insert into run_traces (run_id, question, model_id, provider, rounds_used,"
             " tool_call_count, input_tokens, output_tokens, cost_usd, latency_ms,"
             " timed_out, hit_round_cap, error, user_id, guild_id)"
-            " values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+            " values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
             uuid.UUID(trace.run_id),
             trace.question,
             trace.model_id,
+            trace.provider,
             trace.rounds_used,
             len(trace.tool_calls),
             trace.input_tokens,

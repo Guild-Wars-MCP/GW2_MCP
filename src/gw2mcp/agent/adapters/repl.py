@@ -23,7 +23,10 @@ async def _run() -> None:
     core = AgentCore(settings, build_client_factory(settings))
 
     transport = settings.mcp_server_url or "in-memory"
-    print(f"GW2 Answers REPL — model={settings.model_id} mcp={transport}")
+    print(
+        f"GW2 Answers REPL — provider={settings.llm_provider} "
+        f"model={settings.model_id} mcp={transport}"
+    )
     print("Ask a Guild Wars 2 question, or 'quit' to exit.\n")
 
     try:
