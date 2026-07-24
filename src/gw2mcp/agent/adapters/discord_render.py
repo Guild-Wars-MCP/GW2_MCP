@@ -4,11 +4,14 @@ with plain strings."""
 
 from __future__ import annotations
 
+import re
+
 from gw2mcp.agent.gating import Verdict
-from gw2mcp.agent.types import Citation
+from gw2mcp.agent.types import Citation, Progress
 from gw2mcp.common.settings import Settings
 
 DISCORD_MESSAGE_LIMIT = 2000
+PROGRESS_LINE_LIMIT = 200  # a status line, never a wall
 
 ABOUT_TEXT = (
     "**GW2 Answers Bot**\n"
@@ -32,6 +35,75 @@ def render_sources(citations: list[Citation]) -> str:
     return f"**Sources**\n{lines}"
 
 
+_SEPARATOR_CELL_RE = re.compile(r":?-+:?")
+_SKIPPED_CELLS = {"", "-", "—", "–"}  # em/en dash "no value" cells
+
+
+def demote_tables(text: str) -> str:
+    """Rewrite markdown pipe tables as one structured line per row.
+
+    Discord shows pipe tables as raw text, and the code-block workaround
+    breaks <t:...> timestamps, bold, and code spans — so each data row
+    becomes "**first cell** — Header: value · Header: value", with the
+    header and separator rows dropped. Content inside fenced code blocks
+    and anything not shaped like a table (header + separator + rows)
+    passes through unchanged.
+    """
+    lines = text.split("\n")
+    out: list[str] = []
+    in_fence = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+        elif (
+            not in_fence
+            and _is_pipe_row(line)
+            and i + 1 < len(lines)
+            and _is_separator_row(lines[i + 1])
+        ):
+            headers = _cells(line)
+            i += 2
+            while i < len(lines) and _is_pipe_row(lines[i]):
+                out.append(_row_line(headers, _cells(lines[i])))
+                i += 1
+            continue
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
+def _is_pipe_row(line: str) -> bool:
+    return line.strip().startswith("|")
+
+
+def _is_separator_row(line: str) -> bool:
+    if not _is_pipe_row(line):
+        return False
+    cells = _cells(line)
+    return bool(cells) and all(_SEPARATOR_CELL_RE.fullmatch(c) for c in cells)
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def _row_line(headers: list[str], cells: list[str]) -> str:
+    first = cells[0]
+    if first and not (first.startswith("**") and first.endswith("**")):
+        first = f"**{first}**"
+    pairs = []
+    for j, cell in enumerate(cells[1:], start=1):
+        if cell in _SKIPPED_CELLS:
+            continue
+        label = headers[j] if j < len(headers) else ""
+        pairs.append(f"{label}: {cell}" if label else cell)
+    if not pairs:
+        return first
+    return f"{first} — {' · '.join(pairs)}" if first else " · ".join(pairs)
+
+
 def render_answer_chunks(
     text: str, citations: list[Citation], limit: int = DISCORD_MESSAGE_LIMIT
 ) -> list[str]:
@@ -42,7 +114,7 @@ def render_answer_chunks(
     trailing chunk(s) split only between whole citation lines — a markdown
     link is never cut mid-way.
     """
-    body = text.strip()
+    body = demote_tables(text).strip()
     body_chunks = _chunk_text(body, limit) if body else []
     sources = render_sources(citations)
     if not sources:
@@ -96,6 +168,35 @@ def _chunk_sources(sources: str, limit: int) -> list[str]:
             current = f"{header}\n{line}"
     chunks.append(current)
     return chunks
+
+
+def render_progress(progress: Progress) -> str:
+    """One status line for the deferred /gw2 message while the agent works.
+
+    Each tool call shows as name("primary arg") using its first string arg
+    (bare name when it has none); the list truncates with "…" so the whole
+    line stays within PROGRESS_LINE_LIMIT.
+    """
+    calls = []
+    for name, args in progress.tool_calls:
+        arg = next((v for v in args.values() if isinstance(v, str)), None)
+        calls.append(f'{name}("{arg}")' if arg is not None else name)
+
+    if progress.pages_read == 1:
+        suffix = " · 1 page read"
+    elif progress.pages_read > 1:
+        suffix = f" · {progress.pages_read} pages read"
+    else:
+        suffix = ""
+
+    prefix = f"🔍 Researching… round {progress.round_no}/{progress.max_rounds} — "
+    budget = PROGRESS_LINE_LIMIT - len(prefix) - len(suffix)
+    shown = list(calls)
+    while shown and len(", ".join(shown + ["…"] if len(shown) < len(calls) else shown)) > budget:
+        shown.pop()
+    if len(shown) < len(calls):
+        shown.append("…")
+    return f"{prefix}{', '.join(shown)}{suffix}"
 
 
 def _fmt_window(seconds: float) -> str:

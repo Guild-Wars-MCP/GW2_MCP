@@ -134,4 +134,21 @@ search_waypoints before answering; if that finds nothing, give the name \
 only rather than inventing a code.
 """
 
-CURRENT_SYSTEM_PROMPT = SYSTEM_PROMPT_V5
+# V6: added FORMATTING — chat surfaces don't render markdown pipe tables (the
+# 2026-07-24 Discord event-timer answer showed raw pipes), so tabular data
+# must be structured lines. The Discord adapter also demotes any table that
+# slips through (discord_render.demote_tables), but steering the model keeps
+# answers readable on every surface. Code-block ASCII tables are not an
+# option: Discord doesn't render <t:...> timestamps, bold, or code spans
+# inside code blocks.
+SYSTEM_PROMPT_V6 = SYSTEM_PROMPT_V5 + """
+8. FORMATTING. Chat surfaces do not render markdown tables — never emit a \
+pipe table (lines like "| a | b |"). For tabular data, write one line per \
+row instead: the row's key item in bold, then the remaining fields inline \
+separated by " · ", e.g. \
+"**Ley-Line Anomaly** — Timberline Falls · ends <t:...:t> (<t:...:R>) · \
+`[&BEwCAAA=]`". Use a bold line as a section heading, never a table \
+header row.
+"""
+
+CURRENT_SYSTEM_PROMPT = SYSTEM_PROMPT_V6

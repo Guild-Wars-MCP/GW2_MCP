@@ -6,12 +6,14 @@ import re
 
 from gw2mcp.agent.adapters.discord_render import (
     DISCORD_MESSAGE_LIMIT,
+    demote_tables,
     gate_message,
     render_answer_chunks,
+    render_progress,
     render_sources,
 )
 from gw2mcp.agent.gating import Verdict
-from gw2mcp.agent.types import Citation
+from gw2mcp.agent.types import Citation, Progress
 
 CITES = [
     Citation(title="Meteor Shower", url="https://wiki.guildwars2.com/wiki/Meteor_Shower"),
@@ -89,6 +91,125 @@ def test_empty_answer_still_yields_a_chunk():
     chunks = render_answer_chunks("", CITES)
     _assert_invariants(chunks)
     assert chunks[0].startswith("**Sources**")
+
+
+EVENT_TABLE = (
+    "| Event | Zone | Ends | Chat Code |\n"
+    "|---|---|---|---|\n"
+    "| **Dragon's Stand** | Dragon's Stand (HoT) | <t:1784840400:t> | `[&BBAIAAA=]` |\n"
+    "| Crash Site | Dry Top (LW S2) | <t:1784837400:t> | — |\n"
+)
+
+
+def test_demote_tables_rewrites_rows_as_structured_lines():
+    out = demote_tables(EVENT_TABLE)
+    assert "|" not in out
+    assert "---" not in out
+    lines = out.strip().split("\n")
+    assert lines[0] == (
+        "**Dragon's Stand** — Zone: Dragon's Stand (HoT) · "
+        "Ends: <t:1784840400:t> · Chat Code: `[&BBAIAAA=]`"
+    )
+
+
+def test_demote_tables_bolds_plain_first_cell_and_skips_dash_cells():
+    out = demote_tables(EVENT_TABLE)
+    crash = out.strip().split("\n")[1]
+    assert crash.startswith("**Crash Site**")
+    # The em-dash "no chat code" cell is dropped, not rendered as a pair.
+    assert "Chat Code" not in crash
+
+
+def test_demote_tables_preserves_markup_verbatim():
+    out = demote_tables(EVENT_TABLE)
+    assert "<t:1784840400:t>" in out
+    assert "`[&BBAIAAA=]`" in out
+    # Already-bold first cell is not double-wrapped.
+    assert "****" not in out
+
+
+def test_demote_tables_keeps_surrounding_prose():
+    text = f"Here's what's on:\n\n{EVENT_TABLE}\nMore info below."
+    out = demote_tables(text)
+    assert out.startswith("Here's what's on:")
+    assert out.rstrip().endswith("More info below.")
+
+
+def test_demote_tables_ignores_non_table_pipes():
+    prose = "Use `a | b` in shell pipelines.\nEither cats | or dogs.\n"
+    assert demote_tables(prose) == prose
+    fenced = "```\n| Event | Zone |\n|---|---|\n| A | B |\n```\n"
+    assert demote_tables(fenced) == fenced
+
+
+def test_demote_tables_requires_separator_row():
+    no_sep = "| Event | Zone |\n| A | B |\n"
+    assert demote_tables(no_sep) == no_sep
+
+
+def test_demote_tables_handles_ragged_rows():
+    ragged = (
+        "| Event | Zone |\n"
+        "|---|---|\n"
+        "| Solo |\n"
+        "| Trio | Verdant Brink | extra |\n"
+    )
+    out = demote_tables(ragged)
+    assert "|" not in out
+    assert "**Solo**" in out
+    assert "**Trio** — Zone: Verdant Brink · extra" in out
+
+
+def test_render_answer_chunks_demotes_tables():
+    rows = "\n".join(
+        f"| Event number {i} with a longish name | Zone {i} | <t:{1784840400 + i}:t> |"
+        for i in range(60)
+    )
+    text = f"| Event | Zone | Ends |\n|---|---|---|\n{rows}"
+    chunks = render_answer_chunks(text, CITES)
+    _assert_invariants(chunks)
+    joined = "\n".join(chunks)
+    assert "|---|" not in joined
+    assert "**Event number 0 with a longish name**" in joined
+
+
+def _progress(**overrides) -> Progress:
+    defaults = dict(
+        round_no=3,
+        max_rounds=8,
+        tool_calls=[
+            ("get_event_timer", {"query": "ley-line anomaly", "count": 3}),
+            ("wiki_get_page", {"title": "Hall of Monuments"}),
+        ],
+        pages_read=4,
+    )
+    return Progress(**{**defaults, **overrides})
+
+
+def test_render_progress_line():
+    assert render_progress(_progress()) == (
+        '🔍 Researching… round 3/8 — get_event_timer("ley-line anomaly"), '
+        'wiki_get_page("Hall of Monuments") · 4 pages read'
+    )
+
+
+def test_render_progress_no_string_arg_and_no_pages():
+    out = render_progress(
+        _progress(tool_calls=[("get_daily_fractals", {})], pages_read=0)
+    )
+    assert out == "🔍 Researching… round 3/8 — get_daily_fractals"
+
+
+def test_render_progress_one_page_singular():
+    assert render_progress(_progress(pages_read=1)).endswith(" · 1 page read")
+
+
+def test_render_progress_caps_line_length():
+    many = [("wiki_get_page", {"title": f"A rather long page title number {i}"}) for i in range(30)]
+    out = render_progress(_progress(tool_calls=many))
+    assert len(out) <= 200
+    assert "…" in out
+    assert out.endswith(" · 4 pages read")
 
 
 def test_gate_messages(settings):

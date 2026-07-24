@@ -7,7 +7,14 @@ import asyncio
 from gw2mcp.agent.adapters.discord_bot import BotDeps, handle_about, handle_ask
 from gw2mcp.agent.adapters.discord_render import DISCORD_MESSAGE_LIMIT, ERROR_TEXT
 from gw2mcp.agent.gating import Verdict
-from gw2mcp.agent.types import Answer, Citation, RunTrace
+from gw2mcp.agent.types import Answer, Citation, Progress, RunTrace
+
+PROGRESS = Progress(
+    round_no=1,
+    max_rounds=8,
+    tool_calls=[("wiki_get_page", {"title": "Skyscale"})],
+    pages_read=0,
+)
 
 
 class FakeUser:
@@ -69,17 +76,28 @@ def _answer(text: str, citations: list[Citation] | None = None) -> Answer:
 
 
 class FakeAgentCore:
-    def __init__(self, text: str = "The answer.", raises: bool = False) -> None:
+    def __init__(
+        self,
+        text: str = "The answer.",
+        raises: bool = False,
+        progress_events: list[Progress] | None = None,
+    ) -> None:
         self._text = text
         self._raises = raises
+        self._progress_events = progress_events or []
         self.contexts: list = []
+        self.on_progress = None
         self.concurrent = 0
         self.max_concurrent = 0
 
-    async def ask(self, question, user_context=None) -> Answer:
+    async def ask(self, question, user_context=None, *, on_progress=None) -> Answer:
         if self._raises:
             raise RuntimeError("boom")
         self.contexts.append(user_context)
+        self.on_progress = on_progress
+        if on_progress is not None:
+            for event in self._progress_events:
+                await on_progress(event)
         self.concurrent += 1
         self.max_concurrent = max(self.max_concurrent, self.concurrent)
         await asyncio.sleep(0.01)
@@ -138,6 +156,52 @@ async def test_long_answer_splits_into_followups(settings):
     for call in interaction.followup.sent:
         assert call["ephemeral"] is True
         assert len(call["content"]) <= DISCORD_MESSAGE_LIMIT
+
+
+async def test_progress_edit_precedes_answer(settings):
+    agent = FakeAgentCore(progress_events=[PROGRESS])
+    interaction = FakeInteraction()
+    await handle_ask(interaction, "q", _deps(settings, agent=agent))
+
+    assert len(interaction.edits) == 2
+    assert interaction.edits[0].startswith("🔍 Researching…")
+    assert interaction.edits[1] == "The answer."
+
+
+async def test_progress_edits_throttled(settings):
+    # Two events back-to-back: the second falls inside the 2.5s window and is
+    # dropped, not queued.
+    agent = FakeAgentCore(progress_events=[PROGRESS, PROGRESS])
+    interaction = FakeInteraction()
+    await handle_ask(interaction, "q", _deps(settings, agent=agent))
+
+    assert len(interaction.edits) == 2  # one progress + the answer
+
+
+async def test_no_progress_edit_after_answer(settings):
+    # A callback firing after the run is done (defensive: nothing should call
+    # it, but an in-flight straggler must never overwrite the answer).
+    agent = FakeAgentCore()
+    interaction = FakeInteraction()
+    await handle_ask(interaction, "q", _deps(settings, agent=agent))
+    assert interaction.edits == ["The answer."]
+
+    await agent.on_progress(PROGRESS)
+    assert interaction.edits == ["The answer."]
+
+
+async def test_progress_edit_failure_never_breaks_answer(settings):
+    class FlakyInteraction(FakeInteraction):
+        async def edit_original_response(self, *, content: str) -> None:
+            if content.startswith("🔍"):
+                raise RuntimeError("discord hiccup")
+            await super().edit_original_response(content=content)
+
+    agent = FakeAgentCore(progress_events=[PROGRESS])
+    interaction = FlakyInteraction()
+    await handle_ask(interaction, "q", _deps(settings, agent=agent))
+
+    assert interaction.edits == ["The answer."]
 
 
 async def test_agent_failure_yields_friendly_error(settings):

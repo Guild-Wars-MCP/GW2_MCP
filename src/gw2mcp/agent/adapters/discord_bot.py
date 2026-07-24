@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 
@@ -26,6 +27,7 @@ from gw2mcp.agent.adapters.discord_render import (
     ERROR_TEXT,
     gate_message,
     render_answer_chunks,
+    render_progress,
 )
 from gw2mcp.agent.core import AgentCore
 from gw2mcp.agent.gating import AdmissionGate, Verdict
@@ -36,6 +38,36 @@ from gw2mcp.common.logging import setup_logging
 from gw2mcp.common.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
+
+# Progress edits are dropped (not queued) inside this window: stale status has
+# negative value, and Discord's edit limit is ~5/5s per channel.
+PROGRESS_EDIT_MIN_INTERVAL_S = 2.5
+
+
+class _ProgressEditor:
+    """Throttled status edits for one /gw2 interaction. finish() permanently
+    disarms it so an in-flight straggler can never overwrite the answer."""
+
+    def __init__(self, interaction) -> None:
+        self._interaction = interaction
+        self._last_edit = float("-inf")
+        self._done = False
+
+    def finish(self) -> None:
+        self._done = True
+
+    async def __call__(self, progress) -> None:
+        now = time.monotonic()
+        if self._done or now - self._last_edit < PROGRESS_EDIT_MIN_INTERVAL_S:
+            return
+        self._last_edit = now
+        content = render_progress(progress)
+        if self._done:  # re-check: finish() may have landed while rendering
+            return
+        try:
+            await self._interaction.edit_original_response(content=content)
+        except Exception:
+            logger.debug("progress edit failed", exc_info=True)
 
 
 @dataclass
@@ -62,6 +94,7 @@ async def handle_ask(interaction, question: str, deps: BotDeps) -> None:
     await interaction.response.defer(ephemeral=True, thinking=True)
     user_id = str(interaction.user.id)
     guild_id = str(interaction.guild_id) if interaction.guild_id is not None else None
+    progress = _ProgressEditor(interaction)
     try:
         async with deps.user_locks[user_id]:
             verdict = await deps.gate.check(await deps.pool.get(), user_id, guild_id)
@@ -71,15 +104,19 @@ async def handle_ask(interaction, question: str, deps: BotDeps) -> None:
                 )
                 return
             answer = await deps.agent.ask(
-                question, UserContext(user_id=user_id, guild_id=guild_id)
+                question,
+                UserContext(user_id=user_id, guild_id=guild_id),
+                on_progress=progress,
             )
 
+        progress.finish()
         chunks = render_answer_chunks(answer.text, answer.citations)
         await interaction.edit_original_response(content=chunks[0])
         for chunk in chunks[1:]:
             await interaction.followup.send(content=chunk, ephemeral=True)
     except Exception:
         logger.exception("discord /ask handler failed")
+        progress.finish()
         try:
             await interaction.edit_original_response(content=ERROR_TEXT)
         except Exception:
