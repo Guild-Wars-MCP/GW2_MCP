@@ -61,6 +61,43 @@ To point an external MCP client at the server, use stdio config
 To run the agent against a separately running server instead of in-process,
 set `MCP_SERVER_URL` in `.env`.
 
+### Authentication (optional)
+
+By default, the HTTP MCP server is unauthenticated — any client can call tools.
+Setting `MCP_AUTH_ENABLED=true` requires all HTTP clients to authenticate via OAuth
+([WorkOS AuthKit](https://workos.com/products/authkit)) before accessing tools.
+Stdio connections (Claude Desktop, the REPL) are unaffected.
+
+#### Discord `/link` flow
+
+Users can link their GW2 API key and enable higher rate limits through a secure
+Discord `/link` command:
+
+1. `/link` opens a temporary login URL to your AuthKit application.
+2. User completes sign-up or login at the AuthKit domain.
+3. Authorization redirects back to the MCP server with a token and encrypted GW2 key.
+4. The bot stores the linked identity; future `/gw2` calls run at the linked tier
+   with higher limits. `/unlink` revokes the authorization.
+
+#### WorkOS dashboard setup
+
+To enable the `/link` flow and OAuth on the HTTP server:
+
+1. Create an [AuthKit application](https://dashboard.workos.com) in your WorkOS
+   organization; note the **AuthKit domain**, **Client ID**, and **API key**.
+2. In AuthKit → **Configuration** → **Dynamic Client Registration**: enable it
+   (required so Claude/ChatGPT can self-register with the MCP server).
+3. In the **Redirects** tab, add your link callback:
+   `<PUBLIC_BASE_URL>/link/callback` (e.g., `https://your-host.example.com/link/callback`).
+4. Recommended: In **OAuth** → **Resource Indicators** (RFC 8707): enable it
+   and register the MCP resource URL (e.g., `https://your-host.example.com/mcp`).
+   This ensures tokens carry the correct `aud` (audience) claim.
+
+Fill in the corresponding `.env` variables:
+`WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `AUTHKIT_DOMAIN`, `PUBLIC_BASE_URL`.
+Generate `LINK_SIGNING_KEY` and `GW2_KEY_ENCRYPTION_KEY` as random cryptographic
+values (see comments in `.env.example`).
+
 ## Discord bot
 
 The Discord adapter (spec §6.5–6.6) runs the same agent core behind two slash
