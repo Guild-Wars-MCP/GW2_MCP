@@ -4,10 +4,32 @@ from __future__ import annotations
 
 import asyncio
 
-from gw2mcp.agent.adapters.discord_bot import BotDeps, handle_about, handle_ask
-from gw2mcp.agent.adapters.discord_render import DISCORD_MESSAGE_LIMIT, ERROR_TEXT
+from gw2mcp.agent.adapters import discord_bot
+from gw2mcp.agent.adapters.discord_bot import (
+    BotDeps,
+    handle_about,
+    handle_ask,
+    handle_link,
+    handle_setkey_submit,
+    handle_unlink,
+    handle_whoami,
+)
+from gw2mcp.agent.adapters.discord_render import (
+    ALREADY_LINKED_TEXT,
+    DISCORD_MESSAGE_LIMIT,
+    ERROR_TEXT,
+    LINK_NOT_CONFIGURED,
+    LINK_UNAVAILABLE,
+    SETKEY_CLEARED,
+    SETKEY_NOT_LINKED,
+    SETKEY_SAVED,
+    UNLINK_DONE,
+    UNLINK_NOT_LINKED,
+    WHOAMI_UNLINKED,
+)
 from gw2mcp.agent.gating import GateResult, Verdict
 from gw2mcp.agent.types import Answer, Citation, Progress, RunTrace
+from gw2mcp.auth.persons import PersonRow
 
 PROGRESS = Progress(
     round_no=1,
@@ -24,9 +46,13 @@ class FakeUser:
 class FakeResponse:
     def __init__(self) -> None:
         self.deferred_kwargs = None
+        self.sent_messages: list[str] = []
 
     async def defer(self, **kwargs) -> None:
         self.deferred_kwargs = kwargs
+
+    async def send_message(self, content, *, ephemeral: bool = False) -> None:
+        self.sent_messages.append(content)
 
 
 class FakeFollowup:
@@ -47,6 +73,10 @@ class FakeInteraction:
 
     async def edit_original_response(self, *, content: str) -> None:
         self.edits.append(content)
+
+    @property
+    def sent_messages(self) -> list[str]:
+        return self.response.sent_messages
 
 
 class FakeGate:
@@ -69,6 +99,17 @@ class FakeGate:
 class FakePoolHandle:
     async def get(self):
         return None
+
+    async def aclose(self) -> None:
+        pass
+
+
+class AvailablePoolHandle:
+    """pool.get() returns a non-None handle. The persons functions that would
+    use it are monkeypatched by these tests, so a sentinel is enough."""
+
+    async def get(self):
+        return "pool"
 
     async def aclose(self) -> None:
         pass
@@ -112,13 +153,21 @@ class FakeAgentCore:
         return _answer(self._text)
 
 
-def _deps(settings, gate=None, agent=None) -> BotDeps:
+def _deps(settings, gate=None, agent=None, pool=None) -> BotDeps:
     return BotDeps(
         gate=gate or FakeGate(),
-        pool=FakePoolHandle(),
+        pool=pool or FakePoolHandle(),
         agent=agent or FakeAgentCore(),
         settings=settings,
     )
+
+
+def _configured(settings):
+    settings.workos_client_id = "c"
+    settings.workos_api_key = "k"
+    settings.public_base_url = "https://gw2.example.com"
+    settings.link_signing_key = "sk"
+    return settings
 
 
 async def test_ask_defers_ephemeral_and_answers(settings):
@@ -274,3 +323,171 @@ async def test_about_is_ephemeral_with_attribution():
     assert sent[0]["ephemeral"] is True
     assert "GFDL" in sent[0]["content"]
     assert "Not affiliated" in sent[0]["content"]
+
+
+# --- /link ---------------------------------------------------------------
+
+
+async def test_link_unconfigured(settings):
+    interaction = FakeInteraction()
+    await handle_link(interaction, _deps(settings))
+    assert interaction.sent_messages[-1] == LINK_NOT_CONFIGURED
+
+
+async def test_link_pool_unavailable(settings):
+    _configured(settings)
+    interaction = FakeInteraction()
+    await handle_link(interaction, _deps(settings, pool=FakePoolHandle()))
+    assert interaction.sent_messages[-1] == LINK_UNAVAILABLE
+
+
+async def test_link_produces_signed_url(settings, monkeypatch):
+    _configured(settings)
+
+    async def no_person(pool, discord_user_id):
+        return None
+
+    monkeypatch.setattr(discord_bot.persons, "resolve_discord", no_person)
+    interaction = FakeInteraction()
+    await handle_link(interaction, _deps(settings, pool=AvailablePoolHandle()))
+    msg = interaction.sent_messages[-1]
+    assert "https://gw2.example.com/link/start?state=" in msg
+
+
+async def test_link_already_linked(settings, monkeypatch):
+    _configured(settings)
+
+    async def already(pool, discord_user_id):
+        return PersonRow(person_id="00000000-0000-0000-0000-000000000001", tier="linked")
+
+    monkeypatch.setattr(discord_bot.persons, "resolve_discord", already)
+    interaction = FakeInteraction()
+    await handle_link(interaction, _deps(settings, pool=AvailablePoolHandle()))
+    assert interaction.sent_messages[-1] == ALREADY_LINKED_TEXT
+
+
+# --- /unlink ---------------------------------------------------------------
+
+
+async def test_unlink_done(settings, monkeypatch):
+    async def removed(pool, discord_user_id):
+        return True
+
+    monkeypatch.setattr(discord_bot.persons, "unlink_discord", removed)
+    interaction = FakeInteraction()
+    await handle_unlink(interaction, _deps(settings, pool=AvailablePoolHandle()))
+    assert interaction.sent_messages[-1] == UNLINK_DONE
+
+
+async def test_unlink_not_linked(settings, monkeypatch):
+    async def not_removed(pool, discord_user_id):
+        return False
+
+    monkeypatch.setattr(discord_bot.persons, "unlink_discord", not_removed)
+    interaction = FakeInteraction()
+    await handle_unlink(interaction, _deps(settings, pool=AvailablePoolHandle()))
+    assert interaction.sent_messages[-1] == UNLINK_NOT_LINKED
+
+
+async def test_unlink_pool_unavailable(settings):
+    interaction = FakeInteraction()
+    await handle_unlink(interaction, _deps(settings, pool=FakePoolHandle()))
+    assert interaction.sent_messages[-1] == LINK_UNAVAILABLE
+
+
+# --- /whoami ---------------------------------------------------------------
+
+
+async def test_whoami_linked_shows_tier_and_key_status(settings, monkeypatch):
+    async def linked(pool, discord_user_id):
+        return PersonRow(person_id="00000000-0000-0000-0000-000000000001", tier="linked")
+
+    async def no_key(pool, person_id):
+        return False
+
+    monkeypatch.setattr(discord_bot.persons, "resolve_discord", linked)
+    monkeypatch.setattr(discord_bot.persons, "has_gw2_key", no_key)
+    interaction = FakeInteraction()
+    await handle_whoami(interaction, _deps(settings, pool=AvailablePoolHandle()))
+    msg = interaction.sent_messages[-1]
+    assert "linked" in msg
+    assert "no GW2 API key" in msg
+
+
+async def test_whoami_unlinked(settings, monkeypatch):
+    async def unlinked(pool, discord_user_id):
+        return None
+
+    monkeypatch.setattr(discord_bot.persons, "resolve_discord", unlinked)
+    interaction = FakeInteraction()
+    await handle_whoami(interaction, _deps(settings, pool=AvailablePoolHandle()))
+    assert interaction.sent_messages[-1] == WHOAMI_UNLINKED
+
+
+async def test_whoami_pool_unavailable(settings):
+    interaction = FakeInteraction()
+    await handle_whoami(interaction, _deps(settings, pool=FakePoolHandle()))
+    assert interaction.sent_messages[-1] == LINK_UNAVAILABLE
+
+
+# --- /setkey ---------------------------------------------------------------
+
+
+async def test_setkey_not_linked(settings, monkeypatch):
+    async def unlinked(pool, discord_user_id):
+        return None
+
+    monkeypatch.setattr(discord_bot.persons, "resolve_discord", unlinked)
+    interaction = FakeInteraction()
+    await handle_setkey_submit(
+        interaction, "MY-GW2-KEY", _deps(settings, pool=AvailablePoolHandle())
+    )
+    assert interaction.sent_messages[-1] == SETKEY_NOT_LINKED
+
+
+async def test_setkey_encrypts_and_stores(settings, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    settings.gw2_key_encryption_key = Fernet.generate_key().decode()
+    stored = {}
+
+    async def fake_set(pool, person_id, ciphertext):
+        stored["ct"] = ciphertext
+
+    async def linked(pool, discord_user_id):
+        return PersonRow(person_id="00000000-0000-0000-0000-000000000001", tier="linked")
+
+    monkeypatch.setattr(discord_bot.persons, "resolve_discord", linked)
+    monkeypatch.setattr(discord_bot.persons, "set_gw2_key", fake_set)
+    interaction = FakeInteraction()
+    await handle_setkey_submit(
+        interaction, "MY-GW2-KEY", _deps(settings, pool=AvailablePoolHandle())
+    )
+    assert stored["ct"] is not None
+    assert b"MY-GW2-KEY" not in stored["ct"]  # never stored plaintext
+    assert interaction.sent_messages[-1] == SETKEY_SAVED
+
+
+async def test_setkey_empty_value_clears(settings, monkeypatch):
+    stored: dict = {"called": False}
+
+    async def fake_set(pool, person_id, ciphertext):
+        stored["called"] = True
+        stored["ct"] = ciphertext
+
+    async def linked(pool, discord_user_id):
+        return PersonRow(person_id="00000000-0000-0000-0000-000000000001", tier="linked")
+
+    monkeypatch.setattr(discord_bot.persons, "resolve_discord", linked)
+    monkeypatch.setattr(discord_bot.persons, "set_gw2_key", fake_set)
+    interaction = FakeInteraction()
+    await handle_setkey_submit(interaction, "   ", _deps(settings, pool=AvailablePoolHandle()))
+    assert stored["called"] is True
+    assert stored["ct"] is None
+    assert interaction.sent_messages[-1] == SETKEY_CLEARED
+
+
+async def test_setkey_pool_unavailable(settings):
+    interaction = FakeInteraction()
+    await handle_setkey_submit(interaction, "key", _deps(settings, pool=FakePoolHandle()))
+    assert interaction.sent_messages[-1] == LINK_UNAVAILABLE

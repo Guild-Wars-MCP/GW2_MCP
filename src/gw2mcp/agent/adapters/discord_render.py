@@ -224,3 +224,36 @@ def gate_message(verdict: Verdict, settings: Settings) -> str:
     if verdict is Verdict.UNAVAILABLE:
         return "I'm temporarily unavailable. Please try again in a few minutes."
     return ""
+
+
+# --- account linking copy (auth spec 2026-07-24) ---
+
+LINK_NOT_CONFIGURED = (
+    "Account linking isn't configured on this bot yet. Ask the bot owner to set "
+    "the WorkOS settings."
+)
+LINK_UNAVAILABLE = "Account linking is temporarily unavailable — please try again in a bit."
+ALREADY_LINKED_TEXT = (
+    "This Discord account is already linked. Use /unlink first if you want to re-link."
+)
+WHOAMI_UNLINKED = (
+    "You're not linked yet — you're on the anonymous tier. Use /link to connect your "
+    "account for higher limits."
+)
+UNLINK_DONE = "Unlinked. Your account and history remain; use /link any time to re-link."
+UNLINK_NOT_LINKED = "Nothing to unlink — this Discord account isn't linked."
+SETKEY_NOT_LINKED = "You need to /link your account before storing a GW2 API key."
+SETKEY_SAVED = "GW2 API key saved (encrypted). Use /setkey with an empty value to remove it."
+SETKEY_CLEARED = "Stored GW2 API key removed."
+
+
+def link_message(url: str) -> str:
+    return (
+        "Link your account: open this URL (valid for 10 minutes, only you can see "
+        f"this message):\n{url}"
+    )
+
+
+def whoami_message(tier: str, has_key: bool) -> str:
+    key_line = "GW2 API key: stored (encrypted)" if has_key else "no GW2 API key stored"
+    return f"Linked ✅ — tier: **{tier}**. {key_line}."

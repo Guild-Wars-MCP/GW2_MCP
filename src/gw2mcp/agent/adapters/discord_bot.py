@@ -24,15 +24,29 @@ from discord import app_commands
 
 from gw2mcp.agent.adapters.discord_render import (
     ABOUT_TEXT,
+    ALREADY_LINKED_TEXT,
     ERROR_TEXT,
+    LINK_NOT_CONFIGURED,
+    LINK_UNAVAILABLE,
+    SETKEY_CLEARED,
+    SETKEY_NOT_LINKED,
+    SETKEY_SAVED,
+    UNLINK_DONE,
+    UNLINK_NOT_LINKED,
+    WHOAMI_UNLINKED,
     gate_message,
+    link_message,
     render_answer_chunks,
     render_progress,
+    whoami_message,
 )
 from gw2mcp.agent.core import AgentCore
 from gw2mcp.agent.gating import AdmissionGate, Verdict
 from gw2mcp.agent.mcp_client import build_client_factory
 from gw2mcp.agent.types import UserContext
+from gw2mcp.auth import persons
+from gw2mcp.auth.crypto import encrypt_gw2_key
+from gw2mcp.auth.linktoken import sign_state
 from gw2mcp.common.db import LazyPool
 from gw2mcp.common.logging import setup_logging
 from gw2mcp.common.settings import Settings, get_settings
@@ -127,6 +141,78 @@ async def handle_about(interaction) -> None:
     await interaction.response.send_message(ABOUT_TEXT, ephemeral=True)
 
 
+def link_configured(settings: Settings) -> bool:
+    """True iff all WorkOS/link settings needed for /link are present. Task 9's
+    app.py re-implements the same check for the MCP HTTP side — keep in sync."""
+    return bool(
+        settings.public_base_url
+        and settings.link_signing_key
+        and settings.workos_client_id
+        and settings.workos_api_key
+    )
+
+
+async def handle_link(interaction, deps: BotDeps) -> None:
+    if not link_configured(deps.settings):
+        await interaction.response.send_message(LINK_NOT_CONFIGURED, ephemeral=True)
+        return
+    pool = await deps.pool.get()
+    if pool is None:
+        await interaction.response.send_message(LINK_UNAVAILABLE, ephemeral=True)
+        return
+    user_id = str(interaction.user.id)
+    if await persons.resolve_discord(pool, user_id) is not None:
+        await interaction.response.send_message(ALREADY_LINKED_TEXT, ephemeral=True)
+        return
+    s = deps.settings
+    state = sign_state(s.link_signing_key, user_id, now=time.time(), ttl_s=s.link_state_ttl_s)
+    url = f"{s.public_base_url.rstrip('/')}/link/start?state={state}"
+    await interaction.response.send_message(link_message(url), ephemeral=True)
+
+
+async def handle_unlink(interaction, deps: BotDeps) -> None:
+    pool = await deps.pool.get()
+    if pool is None:
+        await interaction.response.send_message(LINK_UNAVAILABLE, ephemeral=True)
+        return
+    removed = await persons.unlink_discord(pool, str(interaction.user.id))
+    await interaction.response.send_message(
+        UNLINK_DONE if removed else UNLINK_NOT_LINKED, ephemeral=True
+    )
+
+
+async def handle_whoami(interaction, deps: BotDeps) -> None:
+    pool = await deps.pool.get()
+    if pool is None:
+        await interaction.response.send_message(LINK_UNAVAILABLE, ephemeral=True)
+        return
+    person = await persons.resolve_discord(pool, str(interaction.user.id))
+    if person is None:
+        await interaction.response.send_message(WHOAMI_UNLINKED, ephemeral=True)
+        return
+    has_key = await persons.has_gw2_key(pool, person.person_id)
+    await interaction.response.send_message(whoami_message(person.tier, has_key), ephemeral=True)
+
+
+async def handle_setkey_submit(interaction, key_text: str, deps: BotDeps) -> None:
+    pool = await deps.pool.get()
+    if pool is None:
+        await interaction.response.send_message(LINK_UNAVAILABLE, ephemeral=True)
+        return
+    person = await persons.resolve_discord(pool, str(interaction.user.id))
+    if person is None:
+        await interaction.response.send_message(SETKEY_NOT_LINKED, ephemeral=True)
+        return
+    key_text = key_text.strip()
+    if not key_text:
+        await persons.set_gw2_key(pool, person.person_id, None)
+        await interaction.response.send_message(SETKEY_CLEARED, ephemeral=True)
+        return
+    ciphertext = encrypt_gw2_key(deps.settings.gw2_key_encryption_key, key_text)
+    await persons.set_gw2_key(pool, person.person_id, ciphertext)
+    await interaction.response.send_message(SETKEY_SAVED, ephemeral=True)
+
+
 class GW2CommandTree(app_commands.CommandTree):
     """Backstop for anything escaping a command handler: friendly ephemeral
     message, never a stack trace."""
@@ -167,6 +253,37 @@ class GW2Bot(discord.Client):
         @self.tree.command(name="about", description="About this bot")
         async def about(interaction: discord.Interaction) -> None:
             await handle_about(interaction)
+
+        @self.tree.command(name="link", description="Link your account for higher limits")
+        async def link(interaction: discord.Interaction) -> None:
+            await handle_link(interaction, self._deps)
+
+        @self.tree.command(name="unlink", description="Unlink your account")
+        async def unlink(interaction: discord.Interaction) -> None:
+            await handle_unlink(interaction, self._deps)
+
+        @self.tree.command(name="whoami", description="Show link status and tier")
+        async def whoami(interaction: discord.Interaction) -> None:
+            await handle_whoami(interaction, self._deps)
+
+        @self.tree.command(name="setkey", description="Store your GW2 API key (encrypted)")
+        async def setkey(interaction: discord.Interaction) -> None:
+            deps = self._deps
+            if not deps.settings.gw2_key_encryption_key:
+                await interaction.response.send_message(LINK_NOT_CONFIGURED, ephemeral=True)
+                return
+
+            class SetKeyModal(discord.ui.Modal, title="Store GW2 API key"):
+                key = discord.ui.TextInput(
+                    label="GW2 API key (leave empty to clear)",
+                    required=False,
+                    style=discord.TextStyle.short,
+                )
+
+                async def on_submit(modal_self, modal_interaction: discord.Interaction) -> None:
+                    await handle_setkey_submit(modal_interaction, str(modal_self.key.value), deps)
+
+            await interaction.response.send_modal(SetKeyModal())
 
     async def setup_hook(self) -> None:
         await self._deps.pool.get()  # best-effort warm; failure just logs and retries later

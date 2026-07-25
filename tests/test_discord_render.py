@@ -5,12 +5,23 @@ from __future__ import annotations
 import re
 
 from gw2mcp.agent.adapters.discord_render import (
+    ALREADY_LINKED_TEXT,
     DISCORD_MESSAGE_LIMIT,
+    LINK_NOT_CONFIGURED,
+    LINK_UNAVAILABLE,
+    SETKEY_CLEARED,
+    SETKEY_NOT_LINKED,
+    SETKEY_SAVED,
+    UNLINK_DONE,
+    UNLINK_NOT_LINKED,
+    WHOAMI_UNLINKED,
     demote_tables,
     gate_message,
+    link_message,
     render_answer_chunks,
     render_progress,
     render_sources,
+    whoami_message,
 )
 from gw2mcp.agent.gating import Verdict
 from gw2mcp.agent.types import Citation, Progress
@@ -218,3 +229,33 @@ def test_gate_messages(settings):
     assert "budget" in gate_message(Verdict.BUDGET_EXCEEDED, settings)
     assert "unavailable" in gate_message(Verdict.UNAVAILABLE, settings)
     assert gate_message(Verdict.ALLOW, settings) == ""
+
+
+def test_link_message_contains_url_and_expiry_hint():
+    msg = link_message("https://gw2.example.com/link/start?state=abc")
+    assert "https://gw2.example.com/link/start?state=abc" in msg
+    assert "10 minutes" in msg
+
+
+def test_whoami_message_variants():
+    linked = whoami_message("trusted", has_key=True)
+    assert "trusted" in linked
+    assert "stored" in linked
+    no_key = whoami_message("linked", has_key=False)
+    assert "no GW2 API key" in no_key
+
+
+def test_static_copy_is_nonempty_and_distinct():
+    texts = {
+        ALREADY_LINKED_TEXT,
+        LINK_NOT_CONFIGURED,
+        LINK_UNAVAILABLE,
+        SETKEY_CLEARED,
+        SETKEY_NOT_LINKED,
+        SETKEY_SAVED,
+        UNLINK_DONE,
+        UNLINK_NOT_LINKED,
+        WHOAMI_UNLINKED,
+    }
+    assert len(texts) == 9
+    assert all(t.strip() for t in texts)
