@@ -66,18 +66,23 @@ set `MCP_SERVER_URL` in `.env`.
 By default, the HTTP MCP server is unauthenticated — any client can call tools.
 Setting `MCP_AUTH_ENABLED=true` requires all HTTP clients to authenticate via OAuth
 ([WorkOS AuthKit](https://workos.com/products/authkit)) before accessing tools.
-Stdio connections (Claude Desktop, the REPL) are unaffected.
+Local transports are unaffected: stdio (Claude Desktop) and the in-memory transport
+(REPL, tests) never see the HTTP auth layer. Pointing the REPL at a remote authed
+server via MCP_SERVER_URL is not supported (it sends no bearer token).
 
 #### Discord `/link` flow
 
-Users can link their GW2 API key and enable higher rate limits through a secure
-Discord `/link` command:
+Users can link their Discord account to a WorkOS identity (for higher rate limits) and
+optionally store an encrypted GW2 API key through Discord slash commands:
 
 1. `/link` opens a temporary login URL to your AuthKit application.
 2. User completes sign-up or login at the AuthKit domain.
-3. Authorization redirects back to the MCP server with a token and encrypted GW2 key.
-4. The bot stores the linked identity; future `/gw2` calls run at the linked tier
-   with higher limits. `/unlink` revokes the authorization.
+3. Authorization redirects back to the MCP server with an authorization code
+   (which the server exchanges with WorkOS).
+4. The bot stores the linked identity (person and tier); future `/gw2` calls run
+   at the linked tier with higher rate limits.
+5. Optionally, `/setkey` opens a modal to securely store an encrypted GW2 API key.
+6. `/whoami` shows the current link status; `/unlink` revokes the authorization.
 
 #### WorkOS dashboard setup
 
