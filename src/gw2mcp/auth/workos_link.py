@@ -26,6 +26,20 @@ class WorkOSUser:
     email: str | None
 
 
+def link_configured(settings: Settings) -> bool:
+    """True iff every setting the /link flow needs is present.
+
+    Single source of truth for both sides that gate on it: the Discord
+    /link command (discord_bot.py) and the FastMCP HTTP app (mcpserver/app.py).
+    """
+    return bool(
+        settings.public_base_url
+        and settings.link_signing_key
+        and settings.workos_client_id
+        and settings.workos_api_key
+    )
+
+
 def redirect_uri(settings: Settings) -> str:
     return f"{settings.public_base_url.rstrip('/')}/link/callback"
 

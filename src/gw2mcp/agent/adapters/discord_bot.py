@@ -47,6 +47,7 @@ from gw2mcp.agent.types import UserContext
 from gw2mcp.auth import persons
 from gw2mcp.auth.crypto import encrypt_gw2_key
 from gw2mcp.auth.linktoken import sign_state
+from gw2mcp.auth.workos_link import link_configured
 from gw2mcp.common.db import LazyPool
 from gw2mcp.common.logging import setup_logging
 from gw2mcp.common.settings import Settings, get_settings
@@ -139,17 +140,6 @@ async def handle_ask(interaction, question: str, deps: BotDeps) -> None:
 
 async def handle_about(interaction) -> None:
     await interaction.response.send_message(ABOUT_TEXT, ephemeral=True)
-
-
-def link_configured(settings: Settings) -> bool:
-    """True iff all WorkOS/link settings needed for /link are present. Task 9's
-    app.py re-implements the same check for the MCP HTTP side — keep in sync."""
-    return bool(
-        settings.public_base_url
-        and settings.link_signing_key
-        and settings.workos_client_id
-        and settings.workos_api_key
-    )
 
 
 async def handle_link(interaction, deps: BotDeps) -> None:
