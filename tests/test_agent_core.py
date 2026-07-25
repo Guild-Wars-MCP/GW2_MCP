@@ -3,14 +3,17 @@ loop while respx mocks the wiki; the MCP server runs over the real in-memory
 transport. Provider wire formats are covered by tests/test_provider_*.py."""
 
 import json
+import uuid as uuid_mod
 from pathlib import Path
 
 import httpx
 import pytest
 import respx
 
+from gw2mcp.agent import tracelog
 from gw2mcp.agent.core import AgentCore
 from gw2mcp.agent.mcp_client import AgentMcpClient
+from gw2mcp.agent.types import RunTrace
 from gw2mcp.mcpserver.app import create_server
 
 from conftest import FakeProvider, llm_refusal, llm_text, llm_tool_use
@@ -224,3 +227,29 @@ def test_unpriced_model_refuses_to_start(settings, server_deps):
     bad = settings.model_copy(update={"model_id": "some-future-model"})
     with pytest.raises(RuntimeError, match="no pricing entry"):
         _core(bad, server_deps, FakeProvider([]))
+
+
+class RecordingPool:
+    """asyncpg.Pool duck-type that just records the query it was given."""
+
+    def __init__(self) -> None:
+        self.args: tuple | None = None
+
+    async def execute(self, query, *args) -> None:
+        self.args = (query, args)
+
+
+async def test_persist_run_trace_writes_person_id():
+    pool = RecordingPool()
+    trace = RunTrace(question="q", model_id="m", person_id=str(uuid_mod.uuid4()))
+    await tracelog.persist_run_trace(pool, trace)
+    query, args = pool.args
+    assert "person_id" in query
+    assert args[-1] == uuid_mod.UUID(trace.person_id)
+
+
+async def test_persist_run_trace_null_person_id():
+    pool = RecordingPool()
+    await tracelog.persist_run_trace(pool, RunTrace(question="q", model_id="m"))
+    _, args = pool.args
+    assert args[-1] is None

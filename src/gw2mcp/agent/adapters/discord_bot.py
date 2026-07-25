@@ -97,15 +97,15 @@ async def handle_ask(interaction, question: str, deps: BotDeps) -> None:
     progress = _ProgressEditor(interaction)
     try:
         async with deps.user_locks[user_id]:
-            verdict = await deps.gate.check(await deps.pool.get(), user_id, guild_id)
-            if verdict is not Verdict.ALLOW:
+            result = await deps.gate.check(await deps.pool.get(), user_id, guild_id)
+            if result.verdict is not Verdict.ALLOW:
                 await interaction.edit_original_response(
-                    content=gate_message(verdict, deps.settings)
+                    content=gate_message(result.verdict, deps.settings)
                 )
                 return
             answer = await deps.agent.ask(
                 question,
-                UserContext(user_id=user_id, guild_id=guild_id),
+                UserContext(user_id=user_id, guild_id=guild_id, person_id=result.person_id),
                 on_progress=progress,
             )
 

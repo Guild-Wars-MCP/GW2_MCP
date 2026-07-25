@@ -34,8 +34,8 @@ async def persist_run_trace(pool: asyncpg.Pool, trace: RunTrace) -> None:
         await pool.execute(
             "insert into run_traces (run_id, question, model_id, provider, rounds_used,"
             " tool_call_count, input_tokens, output_tokens, cost_usd, latency_ms,"
-            " timed_out, hit_round_cap, error, user_id, guild_id)"
-            " values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+            " timed_out, hit_round_cap, error, user_id, guild_id, person_id)"
+            " values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
             uuid.UUID(trace.run_id),
             trace.question,
             trace.model_id,
@@ -51,6 +51,7 @@ async def persist_run_trace(pool: asyncpg.Pool, trace: RunTrace) -> None:
             trace.error,
             trace.user_id,
             trace.guild_id,
+            uuid.UUID(trace.person_id) if trace.person_id else None,
         )
     except Exception:
         # Trace persistence must never take down an answer; JSONL still has it.

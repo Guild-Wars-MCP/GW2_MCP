@@ -32,11 +32,13 @@ class LLMCallRecord:
 
 @dataclass
 class UserContext:
-    """Who asked. Phase 2 fills user/guild ids; v2 will add account_key,
-    injected at the tool layer and never entering LLM context (spec §7)."""
+    """Who asked. Phase 2 fills user/guild ids; person_id is the unified-
+    identity id resolved by the admission gate. Like user/guild ids it is
+    injected at the tool layer and never enters LLM context (spec §7)."""
 
     user_id: str | None = None
     guild_id: str | None = None
+    person_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -110,6 +112,7 @@ class RunTrace:
     error: str | None = None
     user_id: str | None = None
     guild_id: str | None = None
+    person_id: str | None = None
 
     @property
     def input_tokens(self) -> int:

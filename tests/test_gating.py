@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import uuid
 from decimal import Decimal
 
 from gw2mcp.agent.gating import AdmissionGate, Verdict
+
+PID = uuid.uuid4()
 
 
 class FakePool:
@@ -80,11 +83,6 @@ async def test_query_error_fails_closed(settings):
     assert (await gate.check(pool, "u1", "g1")).verdict is Verdict.UNAVAILABLE
 
 
-import uuid
-
-PID = uuid.uuid4()
-
-
 async def test_linked_user_gets_tier_limit_not_anonymous_limit(settings):
     gate = AdmissionGate(settings)
     # over the anonymous cap (5) but under the linked cap (20) — allowed
@@ -116,8 +114,6 @@ async def test_unlinked_user_keeps_anonymous_behavior(settings):
 
 
 async def test_budget_exceeded_still_wins_for_linked_users(settings):
-    from decimal import Decimal
-
     gate = AdmissionGate(settings)
     pool = FakePool(
         month_spend=Decimal(str(settings.monthly_budget_usd)), person_id=PID, tier="admin"

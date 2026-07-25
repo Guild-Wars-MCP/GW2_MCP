@@ -6,7 +6,7 @@ import asyncio
 
 from gw2mcp.agent.adapters.discord_bot import BotDeps, handle_about, handle_ask
 from gw2mcp.agent.adapters.discord_render import DISCORD_MESSAGE_LIMIT, ERROR_TEXT
-from gw2mcp.agent.gating import Verdict
+from gw2mcp.agent.gating import GateResult, Verdict
 from gw2mcp.agent.types import Answer, Citation, Progress, RunTrace
 
 PROGRESS = Progress(
@@ -50,13 +50,20 @@ class FakeInteraction:
 
 
 class FakeGate:
-    def __init__(self, verdict: Verdict = Verdict.ALLOW) -> None:
+    def __init__(
+        self,
+        verdict: Verdict = Verdict.ALLOW,
+        person_id: str | None = None,
+        tier: str | None = None,
+    ) -> None:
         self.verdict = verdict
+        self.person_id = person_id
+        self.tier = tier
         self.checks: list[tuple] = []
 
-    async def check(self, pool, user_id, guild_id) -> Verdict:
+    async def check(self, pool, user_id, guild_id) -> GateResult:
         self.checks.append((user_id, guild_id))
-        return self.verdict
+        return GateResult(self.verdict, person_id=self.person_id, tier=self.tier)
 
 
 class FakePoolHandle:
@@ -125,6 +132,23 @@ async def test_ask_defers_ephemeral_and_answers(settings):
     ctx = agent.contexts[0]
     assert ctx.user_id == "12345"
     assert ctx.guild_id == "67890"
+
+
+async def test_person_id_flows_from_gate_to_user_context(settings):
+    interaction = FakeInteraction()
+    agent = FakeAgentCore()
+    gate = FakeGate(person_id="pid-1", tier="linked")
+    await handle_ask(interaction, "what is a quaggan?", _deps(settings, gate=gate, agent=agent))
+
+    ctx = agent.contexts[0]
+    assert ctx.person_id == "pid-1"
+
+
+async def test_ask_without_linked_person_passes_none(settings):
+    interaction = FakeInteraction()
+    agent = FakeAgentCore()
+    await handle_ask(interaction, "q", _deps(settings, agent=agent))
+    assert agent.contexts[0].person_id is None
 
 
 async def test_ask_in_dm_passes_none_guild(settings):

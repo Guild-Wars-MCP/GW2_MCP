@@ -95,6 +95,7 @@ class AgentCore:
             provider=self._settings.llm_provider,
             user_id=user.user_id,
             guild_id=user.guild_id,
+            person_id=user.person_id,
         )
         start = time.monotonic()
         deadline = start + self._settings.answer_timeout_s
