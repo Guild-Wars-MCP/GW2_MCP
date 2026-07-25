@@ -283,6 +283,18 @@ class GW2Bot(discord.Client):
                 async def on_submit(modal_self, modal_interaction: discord.Interaction) -> None:
                     await handle_setkey_submit(modal_interaction, str(modal_self.key.value), deps)
 
+                async def on_error(
+                    modal_self, modal_interaction: discord.Interaction, error: Exception
+                ) -> None:
+                    logger.exception("setkey modal failed", exc_info=error)
+                    try:
+                        if modal_interaction.response.is_done():
+                            await modal_interaction.followup.send(ERROR_TEXT, ephemeral=True)
+                        else:
+                            await modal_interaction.response.send_message(ERROR_TEXT, ephemeral=True)
+                    except discord.HTTPException:
+                        logger.warning("failed to deliver setkey error message")
+
             await interaction.response.send_modal(SetKeyModal())
 
     async def setup_hook(self) -> None:
