@@ -755,6 +755,7 @@ source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
     { name = "asyncpg" },
+    { name = "cryptography" },
     { name = "discord-py" },
     { name = "fastmcp" },
     { name = "httpx" },
@@ -776,6 +777,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", specifier = ">=0.40" },
     { name = "asyncpg", specifier = ">=0.29" },
+    { name = "cryptography", specifier = ">=43" },
     { name = "discord-py", specifier = ">=2.4" },
     { name = "fastmcp", specifier = ">=2.0" },
     { name = "httpx", specifier = ">=0.27" },

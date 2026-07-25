@@ -64,11 +64,34 @@ class Settings(BaseSettings):
     discord_dev_guild_id: str = ""  # set -> instant guild-scoped sync; unset -> global (prod)
     discord_db_pool_size: int = 5  # shared pool: admission-gate reads + trace writes
 
+    # WorkOS auth + unified identity (spec docs/superpowers/specs/2026-07-24-workos-auth-design.md)
+    # AuthKit authenticates; Postgres (persons/identities) is the system of record.
+    workos_client_id: str = ""
+    workos_api_key: str = ""  # secret key, used only for the link-flow code exchange
+    authkit_domain: str = ""  # e.g. https://your-app.authkit.app
+    public_base_url: str = ""  # public HTTPS origin of the HTTP MCP server (also hosts /link/*)
+    link_signing_key: str = ""  # HMAC key for /link state tokens
+    link_state_ttl_s: float = 600.0
+    # Fernet key for GW2 API keys at rest. Generate:
+    #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    gw2_key_encryption_key: str = ""
+    # OAuth-required HTTP MCP. Fail-closed: enabling without authkit_domain +
+    # public_base_url raises at startup rather than serving open.
+    mcp_auth_enabled: bool = False
+    mcp_person_rate_max: int = 60  # MCP tool calls per person per window
+    mcp_person_rate_window_s: float = 600.0
+
     # Rate limiting & budget kill-switch (spec §6.6), enforced over run_traces
     rate_limit_user_max: int = 5
     rate_limit_user_window_s: float = 600.0  # 10 min
     rate_limit_guild_max: int = 30
     rate_limit_guild_window_s: float = 3600.0  # 1 hour
+    # Per-tier user limits for LINKED persons (share rate_limit_user_window_s;
+    # unlinked users keep rate_limit_user_max). Unknown tier falls back to the
+    # anonymous max — a typo'd tier must never widen access.
+    rate_limit_tier_linked_max: int = 20
+    rate_limit_tier_trusted_max: int = 60
+    rate_limit_tier_admin_max: int = 1000
     monthly_budget_usd: float = 50.0  # P0: sum(cost_usd) across ALL runs, calendar month
 
     # Observability

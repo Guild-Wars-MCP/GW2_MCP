@@ -7,6 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
     "anthropic>=0.40",
     "asyncpg>=0.29",
+    "cryptography>=43",
     "discord.py>=2.4",
     "fastmcp>=2.0",
     "httpx>=0.27",
