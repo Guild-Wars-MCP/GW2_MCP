@@ -92,3 +92,16 @@ async def test_no_pool_fails_closed(monkeypatch):
     mw = PersonGateMiddleware(FakeHolder(None))
     with pytest.raises(ToolError):
         await mw.on_call_tool(FakeContext(), _call_next)
+
+
+async def test_holder_failure_fails_closed(monkeypatch):
+    monkeypatch.setattr(person_gate, "get_access_token", lambda: FakeToken())
+
+    class ExplodingHolder:
+        async def get(self):
+            raise ConnectionError("connection to server at 127.0.0.1:54322 refused")
+
+    mw = PersonGateMiddleware(ExplodingHolder())
+    with pytest.raises(ToolError) as excinfo:
+        await mw.on_call_tool(FakeContext(), _call_next)
+    assert "127.0.0.1" not in str(excinfo.value)  # no internal details leak

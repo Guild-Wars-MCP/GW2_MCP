@@ -36,15 +36,15 @@ class PersonGateMiddleware(Middleware):
         token = get_access_token()
         if token is None:  # stdio / in-memory / auth disabled: local, trusted
             return await call_next(context)
-        deps = await self._holder.get()
-        pool = deps.pool
-        if pool is None:
-            raise ToolError(_UNAVAILABLE)
-        sub = token.claims.get("sub")
-        if not sub:
-            raise ToolError(_UNAVAILABLE)
-        s = deps.settings
         try:
+            deps = await self._holder.get()
+            pool = deps.pool
+            if pool is None:
+                raise ToolError(_UNAVAILABLE)
+            sub = (token.claims or {}).get("sub")
+            if not sub:
+                raise ToolError(_UNAVAILABLE)
+            s = deps.settings
             person = await persons.get_or_create_by_workos_id(pool, sub)
             pid = uuid.UUID(person.person_id)
             await pool.execute(
