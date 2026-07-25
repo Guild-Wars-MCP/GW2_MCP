@@ -5,7 +5,7 @@ import pytest
 import respx
 from fastmcp import Client
 
-from gw2mcp.mcpserver.app import create_server
+from gw2mcp.mcpserver.app import build_auth, create_server
 
 WIKI_API = "https://wiki.guildwars2.com/api.php"
 
@@ -116,3 +116,20 @@ async def test_get_event_timer_no_match_lists_zones(server_deps):
     async with Client(server) as client:
         with pytest.raises(Exception, match="Dragon's End"):
             await client.call_tool("get_event_timer", {"query": "nope nope"})
+
+
+def test_build_auth_disabled_returns_none(settings):
+    assert build_auth(settings) is None
+
+
+def test_build_auth_enabled_but_unconfigured_raises(settings):
+    settings.mcp_auth_enabled = True
+    with pytest.raises(ValueError):
+        build_auth(settings)
+
+
+def test_build_auth_configured_returns_provider(settings):
+    settings.mcp_auth_enabled = True
+    settings.authkit_domain = "https://x.authkit.app"
+    settings.public_base_url = "https://gw2.example.com"
+    assert build_auth(settings) is not None

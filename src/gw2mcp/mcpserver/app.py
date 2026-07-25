@@ -9,12 +9,14 @@
 from __future__ import annotations
 
 from fastmcp import FastMCP
+from fastmcp.server.auth.providers.workos import AuthKitProvider
 
 from gw2mcp.auth.workos_link import link_configured
-from gw2mcp.common.settings import get_settings
+from gw2mcp.common.settings import Settings, get_settings
 from gw2mcp.mcpserver.deps import DepsHolder, ServerDeps
 from gw2mcp.mcpserver.gw2api_tools import register_gw2api_tools
 from gw2mcp.mcpserver.link_routes import register_link_routes
+from gw2mcp.mcpserver.person_gate import PersonGateMiddleware
 from gw2mcp.mcpserver.wiki_tools import register_wiki_tools
 
 INSTRUCTIONS = (
@@ -26,12 +28,31 @@ INSTRUCTIONS = (
 )
 
 
+def build_auth(settings: Settings) -> AuthKitProvider | None:
+    """None (open server) unless MCP_AUTH_ENABLED — then fail-closed: raises
+    rather than silently serving open when the AuthKit settings are missing.
+    """
+    if not settings.mcp_auth_enabled:
+        return None
+    if not (settings.authkit_domain and settings.public_base_url):
+        raise ValueError(
+            "MCP_AUTH_ENABLED requires AUTHKIT_DOMAIN and PUBLIC_BASE_URL — refusing to serve open."
+        )
+    return AuthKitProvider(
+        authkit_domain=settings.authkit_domain,
+        base_url=settings.public_base_url,
+    )
+
+
 def create_server(deps: ServerDeps | None = None) -> FastMCP:
     settings = deps.settings if deps is not None else get_settings()
-    mcp = FastMCP("gw2mcp", instructions=INSTRUCTIONS)
+    auth = build_auth(settings)
+    mcp = FastMCP("gw2mcp", instructions=INSTRUCTIONS, auth=auth)
     holder = DepsHolder(deps)
     register_wiki_tools(mcp, holder)
     register_gw2api_tools(mcp, holder)
     if link_configured(settings):
         register_link_routes(mcp, holder)
+    if auth is not None:
+        mcp.add_middleware(PersonGateMiddleware(holder))
     return mcp
