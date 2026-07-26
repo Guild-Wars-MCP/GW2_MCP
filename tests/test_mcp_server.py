@@ -21,6 +21,7 @@ EXPECTED_TOOLS = {
     "get_build_id",
     "get_daily_fractals",
     "search_waypoints",
+    "account_info",
 }
 
 

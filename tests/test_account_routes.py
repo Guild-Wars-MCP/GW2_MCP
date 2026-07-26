@@ -9,9 +9,11 @@ import httpx
 import pytest
 import respx
 from cryptography.fernet import Fernet
+from fastmcp import Client
 from httpx import ASGITransport
 
 from gw2mcp.auth.linktoken import sign_token
+from gw2mcp.mcpserver import account_routes
 from gw2mcp.mcpserver.account_routes import account_configured
 from gw2mcp.mcpserver.app import create_server
 
@@ -287,3 +289,48 @@ async def test_xss_key_name_rendered_inert(client, pool):
     page = await client.get("/account")
     assert "<script>" not in page.text
     assert "&lt;script&gt;" in page.text
+
+
+class FakeAccessToken:
+    claims = {"sub": "user_01ABC"}
+
+
+async def test_account_info_without_token(server_deps, account_settings):
+    server_deps.settings = account_settings
+    mcp = create_server(server_deps)
+    async with Client(mcp) as c:
+        result = await c.call_tool("account_info", {})
+    data = result.data
+    assert data["url"] == "https://gw2.example.com/account"
+    assert "hosted" in data["note"]
+    assert "gw2_key_stored" not in data or data.get("gw2_key_stored") is None
+
+
+async def test_account_info_with_token(server_deps, account_settings, monkeypatch):
+    server_deps.settings = account_settings
+    pool = FakePersonsPool()
+    server_deps.pool = pool
+    monkeypatch.setattr(account_routes, "get_access_token", lambda: FakeAccessToken())
+    mcp = create_server(server_deps)
+    async with Client(mcp) as c:
+        result = await c.call_tool("account_info", {})
+    data = result.data
+    assert data["url"] == "https://gw2.example.com/account"
+    assert data["gw2_key_stored"] is False
+    assert data["discord_linked"] is False
+    assert data["tier"] == "linked"
+    assert "same account you used for /link" in data["note"]
+
+
+async def test_account_info_db_failure_fails_closed(server_deps, account_settings, monkeypatch):
+    class BrokenPool:
+        async def fetchrow(self, *a):
+            raise ConnectionError("db down")
+
+    server_deps.settings = account_settings
+    server_deps.pool = BrokenPool()
+    monkeypatch.setattr(account_routes, "get_access_token", lambda: FakeAccessToken())
+    mcp = create_server(server_deps)
+    async with Client(mcp) as c:
+        with pytest.raises(Exception):
+            await c.call_tool("account_info", {})

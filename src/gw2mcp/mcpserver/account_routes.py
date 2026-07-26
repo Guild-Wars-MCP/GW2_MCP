@@ -13,6 +13,8 @@ import logging
 import time
 
 from cryptography.fernet import Fernet
+from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_access_token
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -274,3 +276,52 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
         except Exception:
             logger.exception("account key update failed")  # never logs the key or form
             return _simple(*_UNAVAILABLE, 503)
+
+
+def register_account_tool(mcp, holder: DepsHolder) -> None:
+    @mcp.tool
+    async def account_info() -> dict:
+        """Where and how to manage your GW2 API key for account-aware features.
+
+        Returns the /account web page URL plus non-secret status (whether a
+        key is stored, tier, Discord link). NEVER ask the user to paste an
+        API key into the conversation — send them to the URL instead.
+        """
+        deps = await holder.get()
+        s = deps.settings
+        url = f"{s.public_base_url.rstrip('/')}/account" if s.public_base_url else None
+        token = get_access_token()
+        if token is None:
+            return {
+                "url": url,
+                "note": (
+                    "Account features require the hosted (HTTP + OAuth) server; "
+                    "this local server has no per-user accounts."
+                ),
+            }
+        try:
+            sub = (token.claims or {}).get("sub")
+            if not sub:
+                raise ValueError("token missing sub")
+            pool = deps.pool
+            if pool is None:
+                raise ConnectionError("no pool")
+            person = await persons.get_or_create_by_workos_id(pool, sub)
+            key_stored = await persons.has_gw2_key(pool, person.person_id)
+            discord_linked = await persons.has_discord_link(pool, person.person_id)
+        except Exception:
+            logger.exception("account_info failed; failing closed")
+            raise ToolError("Service temporarily unavailable — please try again later.") from None
+        note = None
+        if not discord_linked:
+            note = (
+                "If you already linked Discord, make sure you signed into /account "
+                "with the same account you used for /link."
+            )
+        return {
+            "url": url,
+            "gw2_key_stored": key_stored,
+            "discord_linked": discord_linked,
+            "tier": person.tier,
+            "note": note,
+        }

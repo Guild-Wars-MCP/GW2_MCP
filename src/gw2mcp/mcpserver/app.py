@@ -13,7 +13,11 @@ from fastmcp.server.auth.providers.workos import AuthKitProvider
 
 from gw2mcp.auth.workos_link import link_configured
 from gw2mcp.common.settings import Settings, get_settings
-from gw2mcp.mcpserver.account_routes import account_configured, register_account_routes
+from gw2mcp.mcpserver.account_routes import (
+    account_configured,
+    register_account_routes,
+    register_account_tool,
+)
 from gw2mcp.mcpserver.deps import DepsHolder, ServerDeps
 from gw2mcp.mcpserver.gw2api_tools import register_gw2api_tools
 from gw2mcp.mcpserver.link_routes import register_link_routes
@@ -26,6 +30,9 @@ INSTRUCTIONS = (
     "event / world boss schedules) and the official game API (items, skills, "
     "live trading-post prices, daily fractals, waypoint/POI chat codes via "
     "search_waypoints). Cite wiki page URLs when using wiki content."
+    " Users can store a GW2 API key for future account-aware features via the "
+    "/account web page — call account_info for the URL and current status; never "
+    "ask users to paste API keys into the chat."
 )
 
 
@@ -52,6 +59,7 @@ def create_server(deps: ServerDeps | None = None) -> FastMCP:
     holder = DepsHolder(deps)
     register_wiki_tools(mcp, holder)
     register_gw2api_tools(mcp, holder)
+    register_account_tool(mcp, holder)
     if link_configured(settings):
         register_link_routes(mcp, holder)
     if account_configured(settings):
