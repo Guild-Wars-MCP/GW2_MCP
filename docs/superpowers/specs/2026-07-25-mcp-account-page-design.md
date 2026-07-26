@@ -44,6 +44,42 @@ includes a hint — "Linked your Discord already? Make sure you signed in here
 with the same account you used for `/link`." `account_info` includes
 `discord_linked` so the agent can give the same explanation.
 
+## /link confirmation (prerequisite)
+
+Security review found that shipping shared-person key management while the
+existing `/link` flow allows unconfirmed identity attachment is not a coherent
+boundary: an attacker who runs `/link` and hands the victim the resulting URL
+gets their Discord identity attached to the victim's person the moment the
+victim signs in — after which Discord `/setkey` reaches the victim's stored
+key. The confused-deputy is the Discord id *inside* the state token, so
+browser binding alone cannot fix it; the missing control is confirmation of
+the identity being linked. This spec therefore repairs `/link` first.
+
+Changes to the existing flow:
+
+- **Bot (`/link` command):** the signed state (purpose `link`) now carries the
+  Discord display name alongside the snowflake (`interaction.user` is in
+  hand), so the confirmation page can show a recognizable identity.
+- **`GET /link/start`:** verifies the bot-minted state as today, then sets a
+  ~10 min nonce cookie and re-signs an augmented state (snowflake, display
+  name, `sha256(nonce)`, fresh expiry) for the OAuth round-trip — same
+  browser-binding pattern as `/account`.
+- **`GET /link/callback`:** verifies state + nonce cookie, exchanges the code
+  — but **no longer writes**. It renders a confirmation page: "Link Discord
+  account **@name** (`snowflake`) to **you@example.com**? [Confirm]". The form
+  carries a signed token (purpose `link-confirm`, ~10 min TTL) holding the
+  snowflake, the WorkOS user id from the exchange, and the nonce hash — the
+  exchange is not repeated later.
+- **`POST /link/confirm`** (new): verifies the confirm token, nonce cookie,
+  and `Origin`; deletes the nonce cookie; runs the existing `link_discord`
+  transaction; renders the existing outcome pages.
+
+A victim opening an attacker's URL now sees the attacker's Discord name on the
+confirmation page and can decline. A supplemental verification round-trip back
+in Discord was considered and rejected: the confirmation page already puts
+both identities in front of the person who owns the WorkOS account, and the
+extra friction buys little.
+
 ## Architecture
 
 Three browser routes in a new `mcpserver/account_routes.py`, mirroring the
@@ -108,25 +144,39 @@ re-render the signed-out state / a generic error.
   never a query parameter** (query strings land in access logs and tracing).
   The request's headers and the form body must never be logged. Invalid/401 →
   re-render with "That key was rejected by the GW2 API — check for typos",
-  nothing stored. Valid → `encrypt_gw2_key` + `persons.set_gw2_key`, re-render
-  showing the key's name and permissions. Tokeninfo network failure → generic
+  nothing stored, key input empty. Valid → `encrypt_gw2_key` +
+  `persons.set_gw2_key`, then redirect to `GET /account` (POST/Redirect/GET —
+  see Response hygiene); the success message with the key's name and
+  permissions travels in a short-lived signed flash cookie consumed on the
+  next render, never in query parameters. Tokeninfo network failure → generic
   error, nothing stored.
 - **Clear** (explicit button, separate form action): `set_gw2_key(pool,
-  person_id, None)`, re-render.
+  person_id, None)`, then redirect to `GET /account`.
 
 ### Session cookie & CSRF
 
 Same HMAC-token format as `linktoken` (base64url payload + HMAC-SHA256, signed
-with `link_signing_key`), carrying the WorkOS user id and email, purpose
-`account-session`, ~30 min TTL. Set with `HttpOnly; Secure; SameSite=Lax`.
+with `link_signing_key`), carrying the WorkOS user id, email, and a **random
+session id (`jti`)**, purpose `account-session`, ~30 min TTL. Set with
+`HttpOnly; Secure; SameSite=Lax`.
 
 CSRF is layered — `SameSite=Lax` alone is a site boundary, not an origin
 boundary, and this endpoint replaces/deletes a stored credential:
 
 1. `SameSite=Lax` cookie (cross-site form POSTs don't carry the session);
-2. a signed CSRF token (purpose `account-csrf`, bound to the session, same
-   TTL) embedded in each rendered form and verified on POST;
+2. a signed CSRF token (purpose `account-csrf`, same TTL) that **copies the
+   session's `jti`** — bound to this particular session, not merely to the
+   WorkOS user — embedded in each rendered form and verified on POST;
 3. `Origin` header, when present, must match `public_base_url`.
+
+### Response hygiene (secret retention)
+
+All `/account` and `/link` HTML responses carry `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`. The submitted key is never echoed into HTML —
+not on success, not in error messages; the key input renders empty on
+validation failure. After a successful save or clear, the response is a
+redirect back to `GET /account` (POST/Redirect/GET), so refresh and history
+restoration cannot resubmit the key.
 
 ### Output encoding (XSS)
 
@@ -145,8 +195,8 @@ hand-built like `link_routes`, with escaping at every interpolation point.
 key and format for account sessions would allow token confusion: a `/link`
 state token (carrying a Discord snowflake) would verify as an account cookie
 and its snowflake would be read as a WorkOS user id. Fix: add a `purpose`
-string inside the signed payload (`link`, `account`, `account-session`,
-`account-csrf`),
+string inside the signed payload (`link`, `link-confirm`, `account`,
+`account-session`, `account-csrf`),
 required and checked on verify. Existing `/link` call sites
 (`discord_bot.py`, `link_routes.py`) pass `purpose="link"`. Tokens of
 different purposes are non-interchangeable.
@@ -185,12 +235,22 @@ Follow existing patterns:
 - **Adversarial**:
   - a valid state/code callback minted in "browser A" fails when redeemed
     without browser A's nonce cookie (the login-CSRF attack);
-  - POST with a valid session but missing/wrong CSRF token fails; mismatched
-    `Origin` fails;
+  - POST with a valid session but missing/wrong CSRF token fails; a CSRF token
+    minted for a *different session of the same WorkOS user* (different `jti`)
+    fails — proves session binding, not just user binding; mismatched `Origin`
+    fails;
   - a tokeninfo response whose key name contains `<script>…` renders escaped,
     byte-for-byte inert;
   - startup raises when link settings are present but `gw2_key_encryption_key`
     is missing or not valid Fernet material.
+- **/link confirmation**: callback renders the confirm page (with the state's
+  Discord name and the exchanged email) and writes nothing; `link_discord`
+  runs only on a valid `POST /link/confirm`; confirm token/nonce/`Origin`
+  failures write nothing; a confirm token replayed after the nonce cookie is
+  gone fails.
+- **Response hygiene**: account responses carry `Cache-Control: no-store` and
+  `Referrer-Policy: no-referrer`; successful save/clear returns a redirect;
+  the submitted key never appears in any response body.
 - **Tool**: `account_info` with and without an access token.
 
 ## Out of scope
@@ -199,11 +259,8 @@ Follow existing patterns:
 - Any tools that *consume* the stored key (account-aware tools are a separate
   future project).
 - Person-merge for users who accidentally created two WorkOS accounts.
-- **Known follow-up — `/link` has the same browser-binding gap:** its state
-  token is also self-contained and not bound to the initiating browser, so an
-  attacker can hand a victim a `/link` URL minted for the attacker's Discord
-  id; if the victim signs in, the attacker's Discord identity attaches to the
-  victim's person. A nonce cookie alone doesn't fully fix it (the
-  confused-deputy is the Discord id inside the state) — it needs a
-  confirmation page showing which Discord account is being linked. Separate
-  spec; tracked here so it isn't lost.
+
+(The `/link` confused-deputy gap, previously listed here as a follow-up, is
+now in scope — see "/link confirmation (prerequisite)". Security review
+correctly held that shared-person key management cannot ship while an
+acknowledged alternate attachment route to the same record stays open.)
