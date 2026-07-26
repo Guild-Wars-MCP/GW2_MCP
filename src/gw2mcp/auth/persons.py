@@ -95,3 +95,11 @@ async def has_gw2_key(pool, person_id: str) -> bool:
         uuid.UUID(person_id),
     )
     return bool(row and row["has_key"])
+
+
+async def has_discord_link(pool, person_id: str) -> bool:
+    row = await pool.fetchrow(
+        "select 1 as one from identities where provider = 'discord' and person_id = $1",
+        uuid.UUID(person_id),
+    )
+    return row is not None

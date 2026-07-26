@@ -11,6 +11,7 @@ from gw2mcp.auth.persons import (
     LinkOutcome,
     PersonRow,
     get_or_create_by_workos_id,
+    has_discord_link,
     has_gw2_key,
     link_discord,
     resolve_discord,
@@ -95,3 +96,13 @@ async def test_set_and_has_gw2_key():
     await set_gw2_key(pool, str(PID), b"ciphertext")
     assert any(b"ciphertext" in args for _, args in pool.executed if args)
     assert await has_gw2_key(pool, str(PID)) is True
+
+
+async def test_has_discord_link_true():
+    pool = FakePool(rows=[{"one": 1}])
+    assert await has_discord_link(pool, str(PID)) is True
+
+
+async def test_has_discord_link_false():
+    pool = FakePool(rows=[None])
+    assert await has_discord_link(pool, str(PID)) is False
