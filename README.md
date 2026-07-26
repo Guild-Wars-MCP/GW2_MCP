@@ -84,6 +84,23 @@ optionally store an encrypted GW2 API key through Discord slash commands:
 5. Optionally, `/setkey` opens a modal to securely store an encrypted GW2 API key.
 6. `/whoami` shows the current link status; `/unlink` revokes the authorization.
 
+#### /account — GW2 API key for MCP clients
+
+MCP users (Claude Desktop, etc.) manage their GW2 API key in the browser at
+`{PUBLIC_BASE_URL}/account` — sign in with the same WorkOS account the MCP
+OAuth uses, then save, replace, or clear the key. Keys are validated against the
+GW2 API before storing and encrypted at rest; the key never appears in the
+agent conversation. The `account_info` MCP tool returns this URL plus
+non-secret status (key stored, tier, Discord linked).
+
+The key is stored on the person, not the surface: set it via Discord
+`/setkey` or via `/account` and it is available to both — provided you sign
+into the same WorkOS account in both places. `/link` now asks for an explicit
+confirmation in the browser before attaching a Discord account.
+
+New env var: `ACCOUNT_SESSION_TTL_S` (optional, default 1800) — browser
+session lifetime for `/account`.
+
 #### WorkOS dashboard setup
 
 To enable the `/link` flow and OAuth on the HTTP server:
@@ -92,8 +109,10 @@ To enable the `/link` flow and OAuth on the HTTP server:
    organization; note the **AuthKit domain**, **Client ID**, and **API key**.
 2. In AuthKit → **Configuration** → **Dynamic Client Registration**: enable it
    (required so Claude/ChatGPT can self-register with the MCP server).
-3. In the **Redirects** tab, add your link callback:
-   `<PUBLIC_BASE_URL>/link/callback` (e.g., `https://your-host.example.com/link/callback`).
+3. In the **Redirects** tab, add both redirect URIs:
+   - Add `<PUBLIC_BASE_URL>/link/callback` (e.g., `https://your-host.example.com/link/callback`).
+   - Add `<PUBLIC_BASE_URL>/account/callback` to the allowed Redirect URIs
+     (exact byte match — `127.0.0.1` vs `localhost` matters).
 4. Recommended: In **OAuth** → **Resource Indicators** (RFC 8707): enable it
    and register the MCP resource URL (e.g., `https://your-host.example.com/mcp`).
    This ensures tokens carry the correct `aud` (audience) claim.
