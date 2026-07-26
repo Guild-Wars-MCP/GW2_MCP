@@ -46,7 +46,7 @@ from gw2mcp.agent.mcp_client import build_client_factory
 from gw2mcp.agent.types import UserContext
 from gw2mcp.auth import persons
 from gw2mcp.auth.crypto import encrypt_gw2_key
-from gw2mcp.auth.linktoken import sign_state
+from gw2mcp.auth.linktoken import sign_token
 from gw2mcp.auth.workos_link import link_configured
 from gw2mcp.common.db import LazyPool
 from gw2mcp.common.logging import setup_logging
@@ -155,7 +155,14 @@ async def handle_link(interaction, deps: BotDeps) -> None:
         await interaction.response.send_message(ALREADY_LINKED_TEXT, ephemeral=True)
         return
     s = deps.settings
-    state = sign_state(s.link_signing_key, user_id, now=time.time(), ttl_s=s.link_state_ttl_s)
+    display_name = str(getattr(interaction.user, "display_name", None) or user_id)
+    state = sign_token(
+        s.link_signing_key,
+        "link",
+        {"discord_id": user_id, "name": display_name},
+        now=time.time(),
+        ttl_s=s.link_state_ttl_s,
+    )
     url = f"{s.public_base_url.rstrip('/')}/link/start?state={state}"
     await interaction.response.send_message(link_message(url), ephemeral=True)
 

@@ -7,7 +7,6 @@ import pytest
 import respx
 from httpx import ASGITransport
 
-from gw2mcp.auth.linktoken import sign_state
 from gw2mcp.mcpserver.app import create_server
 
 AUTH_JSON = {"user": {"id": "user_01ABC", "email": "p@example.com"}}
@@ -34,7 +33,9 @@ async def client(server_deps, linked_settings):
 def _state(key="sign-key"):
     import time
 
-    return sign_state(key, "555", now=time.time(), ttl_s=600.0)
+    from gw2mcp.auth.linktoken import sign_token
+
+    return sign_token(key, "link", {"discord_id": "555", "name": "tester"}, now=time.time(), ttl_s=600.0)
 
 
 async def test_start_redirects_to_workos(client):
@@ -79,6 +80,8 @@ async def test_callback_exchange_failure_502(client):
 
 
 async def test_callback_expired_state_400(client):
-    token = sign_state("sign-key", "555", now=0.0, ttl_s=1.0)  # long expired
+    from gw2mcp.auth.linktoken import sign_token
+
+    token = sign_token("sign-key", "link", {"discord_id": "555", "name": "tester"}, now=0.0, ttl_s=1.0)  # long expired
     resp = await client.get(f"/link/callback?state={token}&code=CODE")
     assert resp.status_code == 400

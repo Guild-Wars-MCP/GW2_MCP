@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from gw2mcp.auth import persons
-from gw2mcp.auth.linktoken import verify_state
+from gw2mcp.auth.linktoken import verify_token
 from gw2mcp.auth.persons import LinkOutcome
 from gw2mcp.auth.workos_link import ExchangeError, authorize_url, exchange_code
 from gw2mcp.mcpserver.deps import DepsHolder
@@ -45,7 +45,8 @@ def register_link_routes(mcp, holder: DepsHolder) -> None:
     async def link_start(request: Request) -> Response:
         deps = await holder.get()
         state = request.query_params.get("state", "")
-        if verify_state(deps.settings.link_signing_key, state, now=time.time()) is None:
+        data = verify_token(deps.settings.link_signing_key, "link", state, now=time.time())
+        if data is None or "discord_id" not in data:
             return _page("Link expired", "Run /link in Discord again to get a fresh link.", 400)
         return RedirectResponse(authorize_url(deps.settings, state))
 
@@ -54,8 +55,8 @@ def register_link_routes(mcp, holder: DepsHolder) -> None:
         deps = await holder.get()
         state = request.query_params.get("state", "")
         code = request.query_params.get("code", "")
-        discord_id = verify_state(deps.settings.link_signing_key, state, now=time.time())
-        if discord_id is None or not code:
+        data = verify_token(deps.settings.link_signing_key, "link", state, now=time.time())
+        if data is None or "discord_id" not in data or not code:
             return _page("Link expired", "Run /link in Discord again to get a fresh link.", 400)
         try:
             user = await exchange_code(deps.http, deps.settings, code)
@@ -63,7 +64,7 @@ def register_link_routes(mcp, holder: DepsHolder) -> None:
             logger.exception("workos code exchange failed")
             return _page("Something went wrong", "Sign-in could not be completed. Try /link again.", 502)
         try:
-            outcome = await persons.link_discord(deps.pool, discord_id, user.id)
+            outcome = await persons.link_discord(deps.pool, data["discord_id"], user.id)
         except Exception:
             logger.exception("link transaction failed")
             return _page("Something went wrong", "Could not save the link. Try /link again.", 500)

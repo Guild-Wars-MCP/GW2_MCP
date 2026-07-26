@@ -41,6 +41,7 @@ PROGRESS = Progress(
 
 class FakeUser:
     id = 12345
+    display_name = "tester"
 
 
 class FakeResponse:
@@ -352,6 +353,19 @@ async def test_link_produces_signed_url(settings, monkeypatch):
     await handle_link(interaction, _deps(settings, pool=AvailablePoolHandle()))
     msg = interaction.sent_messages[-1]
     assert "https://gw2.example.com/link/start?state=" in msg
+
+    # Extract and verify the state token
+    import time
+    import re
+    from gw2mcp.auth.linktoken import verify_token
+
+    # Extract state from URL
+    match = re.search(r"state=([^)]+?)(?:\s|$)", msg)
+    assert match is not None
+    state_token = match.group(1)
+
+    data = verify_token("sk", "link", state_token, now=time.time())
+    assert data == {"discord_id": "12345", "name": "tester"}
 
 
 async def test_link_already_linked(settings, monkeypatch):
