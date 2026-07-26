@@ -13,6 +13,7 @@ from fastmcp.server.auth.providers.workos import AuthKitProvider
 
 from gw2mcp.auth.workos_link import link_configured
 from gw2mcp.common.settings import Settings, get_settings
+from gw2mcp.mcpserver.account_routes import account_configured, register_account_routes
 from gw2mcp.mcpserver.deps import DepsHolder, ServerDeps
 from gw2mcp.mcpserver.gw2api_tools import register_gw2api_tools
 from gw2mcp.mcpserver.link_routes import register_link_routes
@@ -53,6 +54,8 @@ def create_server(deps: ServerDeps | None = None) -> FastMCP:
     register_gw2api_tools(mcp, holder)
     if link_configured(settings):
         register_link_routes(mcp, holder)
+    if account_configured(settings):
+        register_account_routes(mcp, holder)
     if auth is not None:
         mcp.add_middleware(PersonGateMiddleware(holder))
     return mcp

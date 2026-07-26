@@ -22,6 +22,10 @@ def linked_settings(settings):
     settings.workos_api_key = "sk_test"
     settings.public_base_url = "https://gw2.example.com"
     settings.link_signing_key = SIGN_KEY
+
+    from cryptography.fernet import Fernet
+
+    settings.gw2_key_encryption_key = Fernet.generate_key().decode()
     return settings
 
 

@@ -40,15 +40,15 @@ def link_configured(settings: Settings) -> bool:
     )
 
 
-def redirect_uri(settings: Settings) -> str:
-    return f"{settings.public_base_url.rstrip('/')}/link/callback"
+def redirect_uri(settings: Settings, path: str = "/link/callback") -> str:
+    return f"{settings.public_base_url.rstrip('/')}{path}"
 
 
-def authorize_url(settings: Settings, state: str) -> str:
+def authorize_url(settings: Settings, state: str, path: str = "/link/callback") -> str:
     query = urlencode(
         {
             "client_id": settings.workos_client_id,
-            "redirect_uri": redirect_uri(settings),
+            "redirect_uri": redirect_uri(settings, path),
             "response_type": "code",
             "provider": "authkit",
             "state": state,

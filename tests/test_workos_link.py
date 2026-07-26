@@ -28,6 +28,11 @@ def test_authorize_url_contains_required_params(settings):
     assert "redirect_uri=https%3A%2F%2Fgw2.example.com%2Flink%2Fcallback" in url
 
 
+def test_authorize_url_custom_redirect_path(settings):
+    url = authorize_url(_settings(settings), "STATE", path="/account/callback")
+    assert "redirect_uri=https%3A%2F%2Fgw2.example.com%2Faccount%2Fcallback" in url
+
+
 @respx.mock
 async def test_exchange_code_success(settings):
     route = respx.post("https://api.workos.com/user_management/authenticate").mock(

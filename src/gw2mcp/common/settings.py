@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     public_base_url: str = ""  # public HTTPS origin of the HTTP MCP server (also hosts /link/*)
     link_signing_key: str = ""  # HMAC key for /link state tokens
     link_state_ttl_s: float = 600.0
+    account_session_ttl_s: float = 1800.0  # /account browser session lifetime
     # Fernet key for GW2 API keys at rest. Generate:
     #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     gw2_key_encryption_key: str = ""
