@@ -287,19 +287,19 @@ def register_account_tool(mcp, holder: DepsHolder) -> None:
         key is stored, tier, Discord link). NEVER ask the user to paste an
         API key into the conversation — send them to the URL instead.
         """
-        deps = await holder.get()
-        s = deps.settings
-        url = f"{s.public_base_url.rstrip('/')}/account" if s.public_base_url else None
-        token = get_access_token()
-        if token is None:
-            return {
-                "url": url,
-                "note": (
-                    "Account features require the hosted (HTTP + OAuth) server; "
-                    "this local server has no per-user accounts."
-                ),
-            }
         try:
+            deps = await holder.get()
+            s = deps.settings
+            url = f"{s.public_base_url.rstrip('/')}/account" if s.public_base_url else None
+            token = get_access_token()
+            if token is None:
+                return {
+                    "url": url,
+                    "note": (
+                        "Account features require the hosted (HTTP + OAuth) server; "
+                        "this local server has no per-user accounts."
+                    ),
+                }
             sub = (token.claims or {}).get("sub")
             if not sub:
                 raise ValueError("token missing sub")

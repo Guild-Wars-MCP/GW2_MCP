@@ -10,6 +10,7 @@ import pytest
 import respx
 from cryptography.fernet import Fernet
 from fastmcp import Client
+from fastmcp.exceptions import ToolError
 from httpx import ASGITransport
 
 from gw2mcp.auth.linktoken import sign_token
@@ -332,5 +333,8 @@ async def test_account_info_db_failure_fails_closed(server_deps, account_setting
     monkeypatch.setattr(account_routes, "get_access_token", lambda: FakeAccessToken())
     mcp = create_server(server_deps)
     async with Client(mcp) as c:
-        with pytest.raises(Exception):
+        with pytest.raises(ToolError) as excinfo:
             await c.call_tool("account_info", {})
+    message = str(excinfo.value)
+    assert "temporarily unavailable" in message
+    assert "db down" not in message
