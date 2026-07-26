@@ -47,20 +47,31 @@ with the same account you used for `/link`." `account_info` includes
 ## Architecture
 
 Three browser routes in a new `mcpserver/account_routes.py`, mirroring the
-structure and error style of `link_routes.py`, registered from `app.py` under
-the same `link_configured(settings)` gate (it already checks every setting this
-flow needs: `public_base_url`, `link_signing_key`, `workos_client_id`,
-`workos_api_key`).
+structure and error style of `link_routes.py`, registered from `app.py` under a
+new `account_configured(settings)` gate: `link_configured(settings)` **plus** a
+valid `gw2_key_encryption_key`, checked by constructing `Fernet(key)` at
+registration time. If the link settings are present but the Fernet key is
+missing/invalid, **startup fails loudly** (same philosophy as `build_auth`'s
+RuntimeError) — never expose a login that can only fail at first save.
 
 ### `GET /account`
 
-- No valid session cookie → redirect to AuthKit (`authorize_url`) with a signed
-  state token: purpose `account`, ~10 min TTL, redirect URI
-  `{public_base_url}/account/callback`.
-- Valid cookie → render the account page:
+- No valid session cookie → generate a random login nonce; set it as a
+  short-lived (~10 min) `HttpOnly; Secure; SameSite=Lax` **nonce cookie**, and
+  redirect to AuthKit (`authorize_url`) with a signed state token: purpose
+  `account`, ~10 min TTL, carrying `sha256(nonce)`; redirect URI
+  `{public_base_url}/account/callback`. The nonce binds the flow to the
+  initiating browser — a valid state/code pair pasted into another browser is
+  useless without it (blocks login-CSRF / session fixation: attacker starts a
+  login, captures the callback URL, sends it to a victim whose browser would
+  otherwise get an attacker-account session and store the victim's key on the
+  attacker's person row).
+- Valid cookie → render the account page, including the **signed-in WorkOS
+  email** so the user can recognize which account they're operating on:
 
 ```
 ── Your account ───────────
+ Signed in as: you@example.com
  Tier: free
  Discord: linked            (or: not linked, + mismatch hint)
  GW2 API key: ✓ stored      (or: not stored)
@@ -71,30 +82,62 @@ flow needs: `public_base_url`, `link_signing_key`, `workos_client_id`,
 
 ### `GET /account/callback`
 
-Verify state (purpose `account`), `exchange_code` (existing helper in
-`workos_link.py`), `get_or_create_by_workos_id`, set session cookie, redirect
-to `/account`. Exchange or DB failure → generic error page, nothing stored
-(fail closed, same as `link_routes`).
+Verify state (purpose `account`) **and** that the nonce cookie is present and
+its hash matches the one inside the signed state; delete the nonce cookie
+(one-shot). Then `exchange_code` (existing helper in `workos_link.py`),
+`get_or_create_by_workos_id`, set session cookie (carrying the WorkOS user id
+and email), redirect to `/account`. Missing/mismatched nonce, exchange
+failure, or DB failure → generic error page, nothing stored (fail closed, same
+as `link_routes`).
+
+Deliberate tradeoffs: no server-side single-use state store — the auth surface
+stays stateless (linktoken's existing design); nonce-cookie deletion
+approximates single-use, and residual replay is limited to the same browser
+within the ~10 min TTL. PKCE is omitted: it binds the code to the
+authorization *request*, not the browser, so it does not address this threat
+for a confidential client holding a client secret.
 
 ### `POST /account/key`
 
-Requires a valid session cookie; otherwise re-render the signed-out state.
+Requires a valid session cookie, a valid CSRF form token, and (when the
+browser sends one) an `Origin` header matching `public_base_url`; otherwise
+re-render the signed-out state / a generic error.
 
-- **Save** (non-empty key): `GET https://api.guildwars2.com/v2/tokeninfo` with
-  the submitted key (via `deps.http`). Invalid/401 → re-render with "That key
-  was rejected by the GW2 API — check for typos", nothing stored. Valid →
-  `encrypt_gw2_key` + `persons.set_gw2_key`, re-render showing the key's name
-  and permissions. Tokeninfo network failure → generic error, nothing stored.
+- **Save** (non-empty key): `GET https://api.guildwars2.com/v2/tokeninfo` via
+  `deps.http` with the submitted key in an **`Authorization: Bearer` header —
+  never a query parameter** (query strings land in access logs and tracing).
+  The request's headers and the form body must never be logged. Invalid/401 →
+  re-render with "That key was rejected by the GW2 API — check for typos",
+  nothing stored. Valid → `encrypt_gw2_key` + `persons.set_gw2_key`, re-render
+  showing the key's name and permissions. Tokeninfo network failure → generic
+  error, nothing stored.
 - **Clear** (explicit button, separate form action): `set_gw2_key(pool,
   person_id, None)`, re-render.
 
-### Session cookie
+### Session cookie & CSRF
 
 Same HMAC-token format as `linktoken` (base64url payload + HMAC-SHA256, signed
-with `link_signing_key`), carrying the WorkOS user id, purpose
+with `link_signing_key`), carrying the WorkOS user id and email, purpose
 `account-session`, ~30 min TTL. Set with `HttpOnly; Secure; SameSite=Lax`.
-`SameSite=Lax` is the CSRF protection: cross-site form POSTs do not carry the
-cookie, so no separate CSRF token is needed.
+
+CSRF is layered — `SameSite=Lax` alone is a site boundary, not an origin
+boundary, and this endpoint replaces/deletes a stored credential:
+
+1. `SameSite=Lax` cookie (cross-site form POSTs don't carry the session);
+2. a signed CSRF token (purpose `account-csrf`, bound to the session, same
+   TTL) embedded in each rendered form and verified on POST;
+3. `Origin` header, when present, must match `public_base_url`.
+
+### Output encoding (XSS)
+
+All values interpolated into HTML are escaped with `html.escape` — in
+particular the key name returned by `/v2/tokeninfo`, which is
+attacker-influencable (a key handed to a victim can carry a malicious name)
+and must be treated as untrusted. Permissions render only from the known GW2
+permission-name set (unknown values are dropped or shown escaped). Responses
+carry a restrictive CSP header (`default-src 'none'; style-src
+'unsafe-inline'`) as a second layer. No template engine — the pages stay
+hand-built like `link_routes`, with escaping at every interpolation point.
 
 ### Token purpose field (security prerequisite)
 
@@ -102,7 +145,8 @@ cookie, so no separate CSRF token is needed.
 key and format for account sessions would allow token confusion: a `/link`
 state token (carrying a Discord snowflake) would verify as an account cookie
 and its snowflake would be read as a WorkOS user id. Fix: add a `purpose`
-string inside the signed payload (`link`, `account`, `account-session`),
+string inside the signed payload (`link`, `account`, `account-session`,
+`account-csrf`),
 required and checked on verify. Existing `/link` call sites
 (`discord_bot.py`, `link_routes.py`) pass `purpose="link"`. Tokens of
 different purposes are non-interchangeable.
@@ -138,6 +182,15 @@ Follow existing patterns:
 - **Routes** (ASGI test client + respx): signed-out redirect to AuthKit;
   callback happy path sets cookie; state/cookie expiry; tokeninfo 200/401 and
   network failure on save; clear; DB failure fails closed.
+- **Adversarial**:
+  - a valid state/code callback minted in "browser A" fails when redeemed
+    without browser A's nonce cookie (the login-CSRF attack);
+  - POST with a valid session but missing/wrong CSRF token fails; mismatched
+    `Origin` fails;
+  - a tokeninfo response whose key name contains `<script>…` renders escaped,
+    byte-for-byte inert;
+  - startup raises when link settings are present but `gw2_key_encryption_key`
+    is missing or not valid Fernet material.
 - **Tool**: `account_info` with and without an access token.
 
 ## Out of scope
@@ -146,3 +199,11 @@ Follow existing patterns:
 - Any tools that *consume* the stored key (account-aware tools are a separate
   future project).
 - Person-merge for users who accidentally created two WorkOS accounts.
+- **Known follow-up — `/link` has the same browser-binding gap:** its state
+  token is also self-contained and not bound to the initiating browser, so an
+  attacker can hand a victim a `/link` URL minted for the attacker's Discord
+  id; if the victim signs in, the attacker's Discord identity attaches to the
+  victim's person. A nonce cookie alone doesn't fully fix it (the
+  confused-deputy is the Discord id inside the state) — it needs a
+  confirmation page showing which Discord account is being linked. Separate
+  spec; tracked here so it isn't lost.
