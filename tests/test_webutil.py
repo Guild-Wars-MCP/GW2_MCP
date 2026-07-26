@@ -59,3 +59,20 @@ def test_origin_ok():
     assert webutil.origin_ok(_request({}), s) is True  # no header: browser didn't send one
     assert webutil.origin_ok(_request({"origin": "https://gw2.example.com"}), s) is True
     assert webutil.origin_ok(_request({"origin": "https://evil.example.com"}), s) is False
+
+
+def test_delete_cookie_emits_expiring_set_cookie():
+    resp = webutil.page("x")
+    webutil.delete_cookie(resp, "gw2mcp_link_nonce")
+    cookie = resp.headers["set-cookie"]
+    assert "gw2mcp_link_nonce" in cookie
+    assert "path=/" in cookie.lower()
+    # Verify it expires the cookie (max-age=0 or epoch expires)
+    assert "max-age=0" in cookie.lower() or "expires=" in cookie.lower()
+
+
+def test_set_nonce_cookie_omits_secure_on_http():
+    resp = webutil.page("x")
+    webutil.set_nonce_cookie(resp, "gw2mcp_link_nonce", "NONCE", _settings(public_base_url="http://127.0.0.1:8720"), 600)
+    cookie = resp.headers["set-cookie"]
+    assert "secure" not in cookie.lower()
