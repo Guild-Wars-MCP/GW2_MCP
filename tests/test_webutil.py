@@ -14,14 +14,20 @@ def _settings(**kw) -> Settings:
 
 def _request(headers: dict[str, str]) -> Request:
     raw = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
-    return Request({"type": "http", "method": "POST", "headers": raw, "query_string": b""})
+    return Request(
+        {"type": "http", "method": "POST", "headers": raw, "query_string": b""}
+    )
 
 
 def test_page_carries_hygiene_headers():
     resp = webutil.page("<h2>hi</h2>")
     assert resp.headers["cache-control"] == "no-store"
     assert resp.headers["referrer-policy"] == "no-referrer"
-    assert resp.headers["content-security-policy"] == "default-src 'none'; style-src 'unsafe-inline'"
+    assert (
+        resp.headers["content-security-policy"]
+        == "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+    )
+    assert resp.headers["x-frame-options"] == "DENY"
     assert resp.status_code == 200
 
 
@@ -40,13 +46,25 @@ def test_nonce_hash_deterministic_and_hex():
 
 
 def test_cookie_secure_follows_scheme():
-    assert webutil.cookie_secure(_settings(public_base_url="https://gw2.example.com")) is True
-    assert webutil.cookie_secure(_settings(public_base_url="http://127.0.0.1:8720")) is False
+    assert (
+        webutil.cookie_secure(_settings(public_base_url="https://gw2.example.com"))
+        is True
+    )
+    assert (
+        webutil.cookie_secure(_settings(public_base_url="http://127.0.0.1:8720"))
+        is False
+    )
 
 
 def test_set_nonce_cookie_attributes():
     resp = webutil.page("x")
-    webutil.set_nonce_cookie(resp, "gw2mcp_link_nonce", "NONCE", _settings(public_base_url="https://x.example"), 600)
+    webutil.set_nonce_cookie(
+        resp,
+        "gw2mcp_link_nonce",
+        "NONCE",
+        _settings(public_base_url="https://x.example"),
+        600,
+    )
     cookie = resp.headers["set-cookie"]
     assert "gw2mcp_link_nonce=NONCE" in cookie
     assert "HttpOnly" in cookie
@@ -56,9 +74,13 @@ def test_set_nonce_cookie_attributes():
 
 def test_origin_ok():
     s = _settings(public_base_url="https://gw2.example.com")
-    assert webutil.origin_ok(_request({}), s) is True  # no header: browser didn't send one
+    assert (
+        webutil.origin_ok(_request({}), s) is True
+    )  # no header: browser didn't send one
     assert webutil.origin_ok(_request({"origin": "https://gw2.example.com"}), s) is True
-    assert webutil.origin_ok(_request({"origin": "https://evil.example.com"}), s) is False
+    assert (
+        webutil.origin_ok(_request({"origin": "https://evil.example.com"}), s) is False
+    )
 
 
 def test_delete_cookie_emits_expiring_set_cookie():
@@ -73,6 +95,12 @@ def test_delete_cookie_emits_expiring_set_cookie():
 
 def test_set_nonce_cookie_omits_secure_on_http():
     resp = webutil.page("x")
-    webutil.set_nonce_cookie(resp, "gw2mcp_link_nonce", "NONCE", _settings(public_base_url="http://127.0.0.1:8720"), 600)
+    webutil.set_nonce_cookie(
+        resp,
+        "gw2mcp_link_nonce",
+        "NONCE",
+        _settings(public_base_url="http://127.0.0.1:8720"),
+        600,
+    )
     cookie = resp.headers["set-cookie"]
     assert "secure" not in cookie.lower()

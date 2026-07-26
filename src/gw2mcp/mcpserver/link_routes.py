@@ -11,6 +11,7 @@ now they see the attacker's Discord name and can decline.
 
 from __future__ import annotations
 
+import hmac
 import html
 import logging
 import time
@@ -30,7 +31,10 @@ logger = logging.getLogger(__name__)
 NONCE_COOKIE = "gw2mcp_link_nonce"
 
 _OUTCOME_PAGES = {
-    LinkOutcome.LINKED: ("Linked!", "Your Discord account is now linked. You can close this tab."),
+    LinkOutcome.LINKED: (
+        "Linked!",
+        "Your Discord account is now linked. You can close this tab.",
+    ),
     LinkOutcome.ALREADY_LINKED: (
         "Already linked",
         "This Discord account is already linked. Use /unlink in Discord to change it.",
@@ -45,7 +49,9 @@ _EXPIRED = ("Link expired", "Run /link in Discord again to get a fresh link.")
 
 
 def _simple(title: str, body: str, status: int = 200) -> Response:
-    return webutil.page(f"<h2>{html.escape(title)}</h2><p>{html.escape(body)}</p>", status)
+    return webutil.page(
+        f"<h2>{html.escape(title)}</h2><p>{html.escape(body)}</p>", status
+    )
 
 
 def register_link_routes(mcp, holder: DepsHolder) -> None:
@@ -55,7 +61,7 @@ def register_link_routes(mcp, holder: DepsHolder) -> None:
         s = deps.settings
         state = request.query_params.get("state", "")
         data = verify_token(s.link_signing_key, "link", state, now=time.time())
-        if data is None or "discord_id" not in data:
+        if data is None or "discord_id" not in data or "nh" in data:
             return _simple(*_EXPIRED, 400)
         nonce = webutil.new_nonce()
         augmented = sign_token(
@@ -86,7 +92,9 @@ def register_link_routes(mcp, holder: DepsHolder) -> None:
             or not code
             or "nh" not in data
             or not nonce
-            or webutil.nonce_hash(nonce) != data["nh"]
+            or not hmac.compare_digest(
+                webutil.nonce_hash(nonce), str(data.get("nh") or "")
+            )
         ):
             return _simple(*_EXPIRED, 400)
         try:
@@ -94,7 +102,9 @@ def register_link_routes(mcp, holder: DepsHolder) -> None:
         except ExchangeError:
             logger.exception("workos code exchange failed")
             return _simple(
-                "Something went wrong", "Sign-in could not be completed. Try /link again.", 502
+                "Something went wrong",
+                "Sign-in could not be completed. Try /link again.",
+                502,
             )
         confirm = sign_token(
             s.link_signing_key,
@@ -130,16 +140,29 @@ def register_link_routes(mcp, holder: DepsHolder) -> None:
             return _simple("Request rejected", "Please run /link again.", 403)
         form = await request.form()
         data = verify_token(
-            s.link_signing_key, "link-confirm", str(form.get("token", "")), now=time.time()
+            s.link_signing_key,
+            "link-confirm",
+            str(form.get("token", "")),
+            now=time.time(),
         )
         nonce = request.cookies.get(NONCE_COOKIE, "")
-        if data is None or not nonce or webutil.nonce_hash(nonce) != data.get("nh"):
+        if (
+            data is None
+            or not nonce
+            or not hmac.compare_digest(
+                webutil.nonce_hash(nonce), str(data.get("nh") or "")
+            )
+        ):
             return _simple(*_EXPIRED, 400)
         try:
-            outcome = await persons.link_discord(deps.pool, data["discord_id"], data["workos_id"])
+            outcome = await persons.link_discord(
+                deps.pool, data["discord_id"], data["workos_id"]
+            )
         except Exception:
             logger.exception("link transaction failed")
-            return _simple("Something went wrong", "Could not save the link. Try /link again.", 500)
+            return _simple(
+                "Something went wrong", "Could not save the link. Try /link again.", 500
+            )
         title, body = _OUTCOME_PAGES[outcome]
         resp = _simple(title, body)
         webutil.delete_cookie(resp, NONCE_COOKIE)

@@ -101,6 +101,10 @@ confirmation in the browser before attaching a Discord account.
 New env var: `ACCOUNT_SESSION_TTL_S` (optional, default 1800) — browser
 session lifetime for `/account`.
 
+**Upgrade note:** when `/link` (WorkOS) settings are configured, `GW2_KEY_ENCRYPTION_KEY`
+is now REQUIRED at startup — a server with link settings but a missing or invalid
+Fernet key refuses to boot.
+
 #### WorkOS dashboard setup
 
 To enable the `/link` flow and OAuth on the HTTP server:

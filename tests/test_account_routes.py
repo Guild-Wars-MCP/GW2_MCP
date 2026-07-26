@@ -37,7 +37,9 @@ async def client(server_deps, account_settings):
     server_deps.settings = account_settings
     mcp = create_server(server_deps)
     transport = ASGITransport(app=mcp.http_app())
-    async with httpx.AsyncClient(transport=transport, base_url="https://gw2.example.com") as c:
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://gw2.example.com"
+    ) as c:
         yield c
 
 
@@ -49,7 +51,10 @@ class FakePersonsPool:
 
     async def fetchrow(self, query, *args):
         if "insert into persons" in query:
-            return {"person_id": "00000000-0000-0000-0000-000000000001", "tier": "linked"}
+            return {
+                "person_id": "00000000-0000-0000-0000-000000000001",
+                "tier": "linked",
+            }
         if "gw2_api_key_ciphertext is not null" in query:
             return {"has_key": bool(self.keys.get("k"))}
         if "from identities" in query:
@@ -113,7 +118,9 @@ async def _login(client):
         respx.post("https://api.workos.com/user_management/authenticate").mock(
             return_value=httpx.Response(200, json=AUTH_JSON)
         )
-        cb = await client.get(f"/account/callback?state={state}&code=CODE", follow_redirects=False)
+        cb = await client.get(
+            f"/account/callback?state={state}&code=CODE", follow_redirects=False
+        )
     assert cb.status_code == 303
     assert cb.headers["location"] == "/account"
     assert client.cookies.get("gw2mcp_account_session")
@@ -164,7 +171,13 @@ async def test_page_db_failure_503(client):
 
 async def test_session_cookie_is_purpose_bound(client, pool):
     """A link state token pasted as a session cookie must not verify."""
-    forged = sign_token(SIGN_KEY, "link", {"discord_id": "555", "name": "x"}, now=time.time(), ttl_s=600.0)
+    forged = sign_token(
+        SIGN_KEY,
+        "link",
+        {"discord_id": "555", "name": "x"},
+        now=time.time(),
+        ttl_s=600.0,
+    )
     client.cookies.set("gw2mcp_account_session", forged)
     resp = await client.get("/account", follow_redirects=False)
     assert resp.status_code in (302, 303, 307)  # treated as signed-out
@@ -178,7 +191,11 @@ def _csrf_from(text: str) -> str:
 
 TOKENINFO = "https://api.guildwars2.com/v2/tokeninfo"
 GOOD_KEY = "ABCD1234-0000-0000-0000-000000000000"
-TOKENINFO_JSON = {"id": "x", "name": "my-mcp-key", "permissions": ["account", "wallet", "bogus"]}
+TOKENINFO_JSON = {
+    "id": "x",
+    "name": "my-mcp-key",
+    "permissions": ["account", "wallet", "bogus"],
+}
 
 
 async def _login_and_get_csrf(client, pool):
@@ -190,9 +207,12 @@ async def _login_and_get_csrf(client, pool):
 async def test_save_happy_path_prg_and_flash(client, pool):
     csrf = await _login_and_get_csrf(client, pool)
     with respx.mock:
-        route = respx.get(TOKENINFO).mock(return_value=httpx.Response(200, json=TOKENINFO_JSON))
+        route = respx.get(TOKENINFO).mock(
+            return_value=httpx.Response(200, json=TOKENINFO_JSON)
+        )
         resp = await client.post(
-            "/account/key", data={"csrf": csrf, "action": "save", "key": GOOD_KEY},
+            "/account/key",
+            data={"csrf": csrf, "action": "save", "key": GOOD_KEY},
             follow_redirects=False,
         )
     assert resp.status_code == 303
@@ -215,7 +235,9 @@ async def test_save_happy_path_prg_and_flash(client, pool):
 async def test_save_rejected_key_400_nothing_stored(client, pool):
     csrf = await _login_and_get_csrf(client, pool)
     with respx.mock:
-        respx.get(TOKENINFO).mock(return_value=httpx.Response(401, json={"text": "Invalid access token"}))
+        respx.get(TOKENINFO).mock(
+            return_value=httpx.Response(401, json={"text": "Invalid access token"})
+        )
         resp = await client.post(
             "/account/key", data={"csrf": csrf, "action": "save", "key": "typo-key"}
         )
@@ -262,7 +284,11 @@ async def test_csrf_from_other_session_of_same_user_403(client, pool):
     different jti of the same WorkOS user must fail."""
     await _login_and_get_csrf(client, pool)
     foreign = sign_token(
-        SIGN_KEY, "account-csrf", {"jti": "some-other-session"}, now=time.time(), ttl_s=1800.0
+        SIGN_KEY,
+        "account-csrf",
+        {"jti": "some-other-session"},
+        now=time.time(),
+        ttl_s=1800.0,
     )
     resp = await client.post("/account/key", data={"csrf": foreign, "action": "clear"})
     assert resp.status_code == 403
@@ -284,7 +310,8 @@ async def test_xss_key_name_rendered_inert(client, pool):
     with respx.mock:
         respx.get(TOKENINFO).mock(return_value=httpx.Response(200, json=evil))
         await client.post(
-            "/account/key", data={"csrf": csrf, "action": "save", "key": GOOD_KEY},
+            "/account/key",
+            data={"csrf": csrf, "action": "save", "key": GOOD_KEY},
             follow_redirects=False,
         )
     page = await client.get("/account")
@@ -323,7 +350,9 @@ async def test_account_info_with_token(server_deps, account_settings, monkeypatc
     assert "same account you used for /link" in data["note"]
 
 
-async def test_account_info_db_failure_fails_closed(server_deps, account_settings, monkeypatch):
+async def test_account_info_db_failure_fails_closed(
+    server_deps, account_settings, monkeypatch
+):
     class BrokenPool:
         async def fetchrow(self, *a):
             raise ConnectionError("db down")

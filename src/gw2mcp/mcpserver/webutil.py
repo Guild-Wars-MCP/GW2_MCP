@@ -20,7 +20,10 @@ from gw2mcp.common.settings import Settings
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+    "Content-Security-Policy": (
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+    ),
+    "X-Frame-Options": "DENY",
 }
 
 _PAGE = "<html><body style='font-family:sans-serif'>{body}</body></html>"
@@ -28,7 +31,9 @@ _PAGE = "<html><body style='font-family:sans-serif'>{body}</body></html>"
 
 def page(body_html: str, status: int = 200) -> HTMLResponse:
     """body_html must already be html.escape()d at every interpolation point."""
-    return HTMLResponse(_PAGE.format(body=body_html), status_code=status, headers=SECURITY_HEADERS)
+    return HTMLResponse(
+        _PAGE.format(body=body_html), status_code=status, headers=SECURITY_HEADERS
+    )
 
 
 def redirect(url: str, status: int = 303) -> RedirectResponse:

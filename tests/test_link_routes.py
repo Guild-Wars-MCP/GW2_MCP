@@ -34,13 +34,19 @@ async def client(server_deps, linked_settings):
     server_deps.settings = linked_settings
     mcp = create_server(server_deps)
     transport = ASGITransport(app=mcp.http_app())
-    async with httpx.AsyncClient(transport=transport, base_url="https://gw2.example.com") as c:
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://gw2.example.com"
+    ) as c:
         yield c
 
 
 def _bot_state():
     return sign_token(
-        SIGN_KEY, "link", {"discord_id": "555", "name": "tester"}, now=time.time(), ttl_s=600.0
+        SIGN_KEY,
+        "link",
+        {"discord_id": "555", "name": "tester"},
+        now=time.time(),
+        ttl_s=600.0,
     )
 
 
@@ -65,6 +71,15 @@ async def test_start_bad_state_400(client):
     resp = await client.get("/link/start?state=garbage")
     assert resp.status_code == 400
     assert resp.headers["cache-control"] == "no-store"
+
+
+async def test_start_rejects_augmented_state(client):
+    """The augmented state /link/start mints (with "nh") must not be
+    re-accepted by /link/start — otherwise link states are infinitely
+    renewable by feeding the output back as input."""
+    augmented = await _start(client)
+    resp = await client.get(f"/link/start?state={augmented}")
+    assert resp.status_code == 400
 
 
 async def test_callback_rejects_bot_state_without_nh(client):
@@ -152,7 +167,9 @@ async def test_confirm_bad_origin_403(client, monkeypatch):
     monkeypatch.setattr(link_routes.persons, "link_discord", fake_link)
     token = await _confirm_token(client)
     resp = await client.post(
-        "/link/confirm", data={"token": token}, headers={"origin": "https://evil.example.com"}
+        "/link/confirm",
+        data={"token": token},
+        headers={"origin": "https://evil.example.com"},
     )
     assert resp.status_code == 403
     assert called == []
@@ -202,6 +219,12 @@ async def test_callback_exchange_failure_502(client):
 
 
 async def test_callback_expired_state_400(client):
-    token = sign_token(SIGN_KEY, "link", {"discord_id": "555", "name": "t", "nh": "x"}, now=0.0, ttl_s=1.0)
+    token = sign_token(
+        SIGN_KEY,
+        "link",
+        {"discord_id": "555", "name": "t", "nh": "x"},
+        now=0.0,
+        ttl_s=1.0,
+    )
     resp = await client.get(f"/link/callback?state={token}&code=CODE")
     assert resp.status_code == 400

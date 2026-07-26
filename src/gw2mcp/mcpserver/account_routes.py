@@ -8,6 +8,7 @@ interpolated value is html.escape()d.
 
 from __future__ import annotations
 
+import hmac
 import html
 import logging
 import time
@@ -21,7 +22,12 @@ from starlette.responses import Response
 from gw2mcp.auth import persons
 from gw2mcp.auth.crypto import encrypt_gw2_key
 from gw2mcp.auth.linktoken import sign_token, verify_token
-from gw2mcp.auth.workos_link import ExchangeError, authorize_url, exchange_code, link_configured
+from gw2mcp.auth.workos_link import (
+    ExchangeError,
+    authorize_url,
+    exchange_code,
+    link_configured,
+)
 from gw2mcp.common.settings import Settings
 from gw2mcp.mcpserver import webutil
 from gw2mcp.mcpserver.deps import DepsHolder
@@ -72,7 +78,9 @@ def account_configured(settings: Settings) -> bool:
 
 
 def _simple(title: str, body: str, status: int = 200) -> Response:
-    return webutil.page(f"<h2>{html.escape(title)}</h2><p>{html.escape(body)}</p>", status)
+    return webutil.page(
+        f"<h2>{html.escape(title)}</h2><p>{html.escape(body)}</p>", status
+    )
 
 
 def _session(request: Request, settings: Settings) -> dict | None:
@@ -101,7 +109,11 @@ async def _tokeninfo(http, key: str) -> dict | None:
 def _flash_redirect(settings: Settings, msg: str) -> Response:
     resp = webutil.redirect("/account", 303)
     flash = sign_token(
-        settings.link_signing_key, "account-flash", {"msg": msg}, now=time.time(), ttl_s=FLASH_TTL_S
+        settings.link_signing_key,
+        "account-flash",
+        {"msg": msg},
+        now=time.time(),
+        ttl_s=FLASH_TTL_S,
     )
     resp.set_cookie(
         FLASH_COOKIE,
@@ -116,7 +128,12 @@ def _flash_redirect(settings: Settings, msg: str) -> Response:
 
 
 def _account_html(
-    email: str, tier: str, key_stored: bool, discord_linked: bool, flash_msg: str | None, csrf: str
+    email: str,
+    tier: str,
+    key_stored: bool,
+    discord_linked: bool,
+    flash_msg: str | None,
+    csrf: str,
 ) -> str:
     parts = ["<h2>Your account</h2>"]
     if flash_msg:
@@ -130,7 +147,9 @@ def _account_html(
             "<p>Discord: not linked. Linked your Discord already? Make sure you signed in "
             "here with the same account you used for /link.</p>"
         )
-    parts.append(f"<p>GW2 API key: {'&#10003; stored' if key_stored else 'not stored'}</p>")
+    parts.append(
+        f"<p>GW2 API key: {'&#10003; stored' if key_stored else 'not stored'}</p>"
+    )
     csrf_input = f"<input type='hidden' name='csrf' value='{html.escape(csrf)}'>"
     parts.append(
         "<form method='post' action='/account/key'>"
@@ -161,8 +180,12 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
                 now=time.time(),
                 ttl_s=s.link_state_ttl_s,
             )
-            resp = webutil.redirect(authorize_url(s, state, path="/account/callback"), 307)
-            webutil.set_nonce_cookie(resp, NONCE_COOKIE, nonce, s, int(s.link_state_ttl_s))
+            resp = webutil.redirect(
+                authorize_url(s, state, path="/account/callback"), 307
+            )
+            webutil.set_nonce_cookie(
+                resp, NONCE_COOKIE, nonce, s, int(s.link_state_ttl_s)
+            )
             return resp
         try:
             pool = deps.pool
@@ -175,7 +198,10 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
             logger.exception("account page load failed")
             return _simple(*_UNAVAILABLE, 503)
         flash = verify_token(
-            s.link_signing_key, "account-flash", request.cookies.get(FLASH_COOKIE, ""), now=time.time()
+            s.link_signing_key,
+            "account-flash",
+            request.cookies.get(FLASH_COOKIE, ""),
+            now=time.time(),
         )
         csrf = sign_token(
             s.link_signing_key,
@@ -206,17 +232,30 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
         code = request.query_params.get("code", "")
         data = verify_token(s.link_signing_key, "account", state, now=time.time())
         nonce = request.cookies.get(NONCE_COOKIE, "")
-        if data is None or not code or not nonce or webutil.nonce_hash(nonce) != data.get("nh"):
+        if (
+            data is None
+            or not code
+            or not nonce
+            or not hmac.compare_digest(
+                webutil.nonce_hash(nonce), str(data.get("nh") or "")
+            )
+        ):
             return _simple(*_EXPIRED, 400)
         try:
             user = await exchange_code(deps.http, s, code)
         except ExchangeError:
             logger.exception("workos code exchange failed")
-            return _simple("Something went wrong", "Sign-in could not be completed.", 502)
+            return _simple(
+                "Something went wrong", "Sign-in could not be completed.", 502
+            )
         sess = sign_token(
             s.link_signing_key,
             "account-session",
-            {"workos_id": user.id, "email": user.email or "", "jti": webutil.new_nonce()},
+            {
+                "workos_id": user.id,
+                "email": user.email or "",
+                "jti": webutil.new_nonce(),
+            },
             now=time.time(),
             ttl_s=s.account_session_ttl_s,
         )
@@ -238,16 +277,23 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
         deps = await holder.get()
         s = deps.settings
         if not webutil.origin_ok(request, s):
-            return _simple("Request rejected", "Please reload /account and try again.", 403)
+            return _simple(
+                "Request rejected", "Please reload /account and try again.", 403
+            )
         sess = _session(request, s)
         if sess is None:
             return _simple(*_EXPIRED, 400)
         form = await request.form()
         csrf = verify_token(
-            s.link_signing_key, "account-csrf", str(form.get("csrf", "")), now=time.time()
+            s.link_signing_key,
+            "account-csrf",
+            str(form.get("csrf", "")),
+            now=time.time(),
         )
         if csrf is None or csrf.get("jti") != sess["jti"]:
-            return _simple("Request rejected", "Please reload /account and try again.", 403)
+            return _simple(
+                "Request rejected", "Please reload /account and try again.", 403
+            )
         try:
             pool = deps.pool
             if pool is None:
@@ -258,7 +304,9 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
                 return _flash_redirect(s, "Stored key cleared.")
             key = str(form.get("key", "")).strip()
             if not key:
-                return _simple("No key entered", "Enter a key, or use the Clear button.", 400)
+                return _simple(
+                    "No key entered", "Enter a key, or use the Clear button.", 400
+                )
             info = await _tokeninfo(deps.http, key)
             if info is None:
                 return _simple(
@@ -290,7 +338,11 @@ def register_account_tool(mcp, holder: DepsHolder) -> None:
         try:
             deps = await holder.get()
             s = deps.settings
-            url = f"{s.public_base_url.rstrip('/')}/account" if s.public_base_url else None
+            url = (
+                f"{s.public_base_url.rstrip('/')}/account"
+                if s.public_base_url
+                else None
+            )
             token = get_access_token()
             if token is None:
                 return {
@@ -311,7 +363,9 @@ def register_account_tool(mcp, holder: DepsHolder) -> None:
             discord_linked = await persons.has_discord_link(pool, person.person_id)
         except Exception:
             logger.exception("account_info failed; failing closed")
-            raise ToolError("Service temporarily unavailable — please try again later.") from None
+            raise ToolError(
+                "Service temporarily unavailable — please try again later."
+            ) from None
         note = None
         if not discord_linked:
             note = (
