@@ -17,6 +17,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from gw2mcp.auth import persons
+from gw2mcp.auth.crypto import encrypt_gw2_key
 from gw2mcp.auth.linktoken import sign_token, verify_token
 from gw2mcp.auth.workos_link import ExchangeError, authorize_url, exchange_code, link_configured
 from gw2mcp.common.settings import Settings
@@ -29,6 +30,23 @@ NONCE_COOKIE = "gw2mcp_account_nonce"
 SESSION_COOKIE = "gw2mcp_account_session"
 FLASH_COOKIE = "gw2mcp_account_flash"
 FLASH_TTL_S = 60.0
+
+TOKENINFO_URL = "https://api.guildwars2.com/v2/tokeninfo"
+GW2_PERMISSIONS = frozenset(
+    {
+        "account",
+        "builds",
+        "characters",
+        "guilds",
+        "inventories",
+        "progression",
+        "pvp",
+        "wvw",
+        "tradingpost",
+        "unlocks",
+        "wallet",
+    }
+)
 
 _UNAVAILABLE = ("Service temporarily unavailable", "Please try again later.")
 _EXPIRED = ("Session expired", "Open /account again to sign in.")
@@ -62,6 +80,37 @@ def _session(request: Request, settings: Settings) -> dict | None:
         request.cookies.get(SESSION_COOKIE, ""),
         now=time.time(),
     )
+
+
+async def _tokeninfo(http, key: str) -> dict | None:
+    """dict on a valid key, None on a rejected key; raises on transport
+    errors or unexpected statuses. The key rides in the Authorization header
+    only — never a query string (query strings land in access logs). Never
+    log this request or its headers."""
+    resp = await http.get(TOKENINFO_URL, headers={"Authorization": f"Bearer {key}"})
+    if resp.status_code == 200:
+        info = resp.json()
+        return info if isinstance(info, dict) else None
+    if resp.status_code in (400, 401, 403):
+        return None
+    raise RuntimeError(f"tokeninfo unexpected status {resp.status_code}")
+
+
+def _flash_redirect(settings: Settings, msg: str) -> Response:
+    resp = webutil.redirect("/account", 303)
+    flash = sign_token(
+        settings.link_signing_key, "account-flash", {"msg": msg}, now=time.time(), ttl_s=FLASH_TTL_S
+    )
+    resp.set_cookie(
+        FLASH_COOKIE,
+        flash,
+        max_age=int(FLASH_TTL_S),
+        httponly=True,
+        secure=webutil.cookie_secure(settings),
+        samesite="lax",
+        path="/",
+    )
+    return resp
 
 
 def _account_html(
@@ -181,3 +230,47 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
         )
         webutil.delete_cookie(resp, NONCE_COOKIE)
         return resp
+
+    @mcp.custom_route("/account/key", methods=["POST"])
+    async def account_key(request: Request) -> Response:
+        deps = await holder.get()
+        s = deps.settings
+        if not webutil.origin_ok(request, s):
+            return _simple("Request rejected", "Please reload /account and try again.", 403)
+        sess = _session(request, s)
+        if sess is None:
+            return _simple(*_EXPIRED, 400)
+        form = await request.form()
+        csrf = verify_token(
+            s.link_signing_key, "account-csrf", str(form.get("csrf", "")), now=time.time()
+        )
+        if csrf is None or csrf.get("jti") != sess["jti"]:
+            return _simple("Request rejected", "Please reload /account and try again.", 403)
+        try:
+            pool = deps.pool
+            if pool is None:
+                raise ConnectionError("no pool")
+            person = await persons.get_or_create_by_workos_id(pool, sess["workos_id"])
+            if str(form.get("action", "save")) == "clear":
+                await persons.set_gw2_key(pool, person.person_id, None)
+                return _flash_redirect(s, "Stored key cleared.")
+            key = str(form.get("key", "")).strip()
+            if not key:
+                return _simple("No key entered", "Enter a key, or use the Clear button.", 400)
+            info = await _tokeninfo(deps.http, key)
+            if info is None:
+                return _simple(
+                    "Key rejected",
+                    "That key was rejected by the GW2 API — check for typos.",
+                    400,
+                )
+            ciphertext = encrypt_gw2_key(s.gw2_key_encryption_key, key)
+            await persons.set_gw2_key(pool, person.person_id, ciphertext)
+            perms = sorted(GW2_PERMISSIONS.intersection(info.get("permissions", [])))
+            name = str(info.get("name", ""))
+            return _flash_redirect(
+                s, f"Key '{name}' saved. Permissions: {', '.join(perms) or 'none'}."
+            )
+        except Exception:
+            logger.exception("account key update failed")  # never logs the key or form
+            return _simple(*_UNAVAILABLE, 503)

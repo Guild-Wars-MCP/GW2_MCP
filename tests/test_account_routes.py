@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 
 import httpx
@@ -10,7 +11,7 @@ import respx
 from cryptography.fernet import Fernet
 from httpx import ASGITransport
 
-from gw2mcp.auth.linktoken import sign_token, verify_token
+from gw2mcp.auth.linktoken import sign_token
 from gw2mcp.mcpserver.account_routes import account_configured
 from gw2mcp.mcpserver.app import create_server
 
@@ -164,3 +165,125 @@ async def test_session_cookie_is_purpose_bound(client, pool):
     client.cookies.set("gw2mcp_account_session", forged)
     resp = await client.get("/account", follow_redirects=False)
     assert resp.status_code in (302, 303, 307)  # treated as signed-out
+
+
+def _csrf_from(text: str) -> str:
+    match = re.search(r"name='csrf' value='([^']+)'", text)
+    assert match, text
+    return match.group(1)
+
+
+TOKENINFO = "https://api.guildwars2.com/v2/tokeninfo"
+GOOD_KEY = "ABCD1234-0000-0000-0000-000000000000"
+TOKENINFO_JSON = {"id": "x", "name": "my-mcp-key", "permissions": ["account", "wallet", "bogus"]}
+
+
+async def _login_and_get_csrf(client, pool):
+    await _login(client)
+    page = await client.get("/account")
+    return _csrf_from(page.text)
+
+
+async def test_save_happy_path_prg_and_flash(client, pool):
+    csrf = await _login_and_get_csrf(client, pool)
+    with respx.mock:
+        route = respx.get(TOKENINFO).mock(return_value=httpx.Response(200, json=TOKENINFO_JSON))
+        resp = await client.post(
+            "/account/key", data={"csrf": csrf, "action": "save", "key": GOOD_KEY},
+            follow_redirects=False,
+        )
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/account"
+    assert GOOD_KEY not in resp.text
+    # key travelled in the Authorization header, not the URL
+    sent = route.calls[0].request
+    assert sent.headers["authorization"] == f"Bearer {GOOD_KEY}"
+    assert "access_token" not in str(sent.url)
+    assert pool.keys.get("k")  # ciphertext stored
+    page = await client.get("/account")
+    assert "my-mcp-key" in page.text
+    assert "account, wallet" in page.text
+    assert "bogus" not in page.text  # unknown permission dropped
+    assert GOOD_KEY not in page.text
+    again = await client.get("/account")
+    assert "my-mcp-key" not in again.text  # flash consumed
+
+
+async def test_save_rejected_key_400_nothing_stored(client, pool):
+    csrf = await _login_and_get_csrf(client, pool)
+    with respx.mock:
+        respx.get(TOKENINFO).mock(return_value=httpx.Response(401, json={"text": "Invalid access token"}))
+        resp = await client.post(
+            "/account/key", data={"csrf": csrf, "action": "save", "key": "typo-key"}
+        )
+    assert resp.status_code == 400
+    assert "rejected" in resp.text
+    assert "typo-key" not in resp.text  # never echo the key
+    assert not pool.keys.get("k")
+
+
+async def test_save_tokeninfo_network_failure_503(client, pool):
+    csrf = await _login_and_get_csrf(client, pool)
+    with respx.mock:
+        respx.get(TOKENINFO).mock(side_effect=httpx.ConnectError("down"))
+        resp = await client.post(
+            "/account/key", data={"csrf": csrf, "action": "save", "key": GOOD_KEY}
+        )
+    assert resp.status_code == 503
+    assert not pool.keys.get("k")
+
+
+async def test_clear_key(client, pool):
+    csrf = await _login_and_get_csrf(client, pool)
+    pool.keys["k"] = b"old-ciphertext"
+    resp = await client.post(
+        "/account/key", data={"csrf": csrf, "action": "clear"}, follow_redirects=False
+    )
+    assert resp.status_code == 303
+    assert pool.keys["k"] is None
+
+
+async def test_post_without_session_400(client, pool):
+    resp = await client.post("/account/key", data={"csrf": "x", "action": "clear"})
+    assert resp.status_code == 400
+
+
+async def test_post_missing_csrf_403(client, pool):
+    await _login_and_get_csrf(client, pool)
+    resp = await client.post("/account/key", data={"action": "clear"})
+    assert resp.status_code == 403
+
+
+async def test_csrf_from_other_session_of_same_user_403(client, pool):
+    """Session binding, not just user binding: a CSRF token minted for a
+    different jti of the same WorkOS user must fail."""
+    await _login_and_get_csrf(client, pool)
+    foreign = sign_token(
+        SIGN_KEY, "account-csrf", {"jti": "some-other-session"}, now=time.time(), ttl_s=1800.0
+    )
+    resp = await client.post("/account/key", data={"csrf": foreign, "action": "clear"})
+    assert resp.status_code == 403
+
+
+async def test_post_bad_origin_403(client, pool):
+    csrf = await _login_and_get_csrf(client, pool)
+    resp = await client.post(
+        "/account/key",
+        data={"csrf": csrf, "action": "clear"},
+        headers={"origin": "https://evil.example.com"},
+    )
+    assert resp.status_code == 403
+
+
+async def test_xss_key_name_rendered_inert(client, pool):
+    csrf = await _login_and_get_csrf(client, pool)
+    evil = {"id": "x", "name": "<script>alert(1)</script>", "permissions": ["account"]}
+    with respx.mock:
+        respx.get(TOKENINFO).mock(return_value=httpx.Response(200, json=evil))
+        await client.post(
+            "/account/key", data={"csrf": csrf, "action": "save", "key": GOOD_KEY},
+            follow_redirects=False,
+        )
+    page = await client.get("/account")
+    assert "<script>" not in page.text
+    assert "&lt;script&gt;" in page.text
