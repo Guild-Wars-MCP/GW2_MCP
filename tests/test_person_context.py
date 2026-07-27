@@ -21,9 +21,11 @@ import json
 from fastmcp import Client, FastMCP
 from fastmcp.server.dependencies import get_context
 
-from gw2mcp.agent.mcp_client import AgentMcpClient
+import gw2mcp.mcpserver.app as app_module
+from gw2mcp.agent.mcp_client import AgentMcpClient, build_client_factory
 from gw2mcp.agent.toolcall import AgentToolExecutor
 from gw2mcp.agent.types import RunTrace, ToolCall, UserContext
+from gw2mcp.mcpserver.app import create_server
 from gw2mcp.mcpserver.person_context import TRUSTED_PERSON_META_KEY, person_id_from_meta
 
 
@@ -49,11 +51,16 @@ def _probe_server(*, trust_caller_identity: bool) -> FastMCP:
 async def test_meta_crosses_inmemory_transport():
     """DECISION TEST (spec: identity resolution). Confirms the chosen
     mechanism -- MCP request metadata, not a contextvar -- reaches the tool
-    handler through fastmcp's in-memory transport."""
+    handler through fastmcp's in-memory transport, and that a trusted server
+    with no incoming meta still fails closed to None (no meta sent is not
+    treated as "trust anything")."""
     mcp = _probe_server(trust_caller_identity=True)
     async with Client(mcp) as client:
         result = await client.call_tool("whoami", {}, meta={TRUSTED_PERSON_META_KEY: "person-42"})
-    assert result.data["person_id"] == "person-42"
+        assert result.data["person_id"] == "person-42"
+
+        no_meta_result = await client.call_tool("whoami", {})
+        assert no_meta_result.data["person_id"] is None
 
 
 async def test_untrusted_server_ignores_meta():
@@ -63,6 +70,42 @@ async def test_untrusted_server_ignores_meta():
     async with Client(mcp) as client:
         result = await client.call_tool("whoami", {}, meta={TRUSTED_PERSON_META_KEY: "person-42"})
     assert result.data["person_id"] is None
+
+
+def test_create_server_default_is_untrusted(server_deps):
+    """Pins the REAL create_server (not the hand-rolled _probe_server duplicate
+    above): its default must stay untrusted, or HTTP/stdio servers would
+    silently start honoring caller-supplied identity."""
+    assert create_server(server_deps)._gw2mcp_trust_caller_identity is False
+
+
+def test_create_server_trust_caller_identity_true(server_deps):
+    """Pins the REAL create_server's opt-in path."""
+    server = create_server(server_deps, trust_caller_identity=True)
+    assert server._gw2mcp_trust_caller_identity is True
+
+
+def test_build_client_factory_in_memory_branch_is_trusted(monkeypatch, settings):
+    """Pins the REAL production constructor call inside build_client_factory
+    -- not a duplicate. Deleting trust_caller_identity=True from
+    build_client_factory (or moving it to the wrong branch) must fail this
+    test: create_server is a local import inside build_client_factory
+    (`from gw2mcp.mcpserver.app import create_server`), so patching the
+    attribute on gw2mcp.mcpserver.app before calling build_client_factory
+    intercepts that import and records what it was actually called with,
+    then delegates to the real implementation."""
+    recorded_kwargs: dict = {}
+    real_create_server = app_module.create_server
+
+    def spy_create_server(*args, **kwargs):
+        recorded_kwargs.update(kwargs)
+        return real_create_server(*args, **kwargs)
+
+    monkeypatch.setattr(app_module, "create_server", spy_create_server)
+
+    build_client_factory(settings)
+
+    assert recorded_kwargs.get("trust_caller_identity") is True
 
 
 def test_person_id_from_meta_shapes():

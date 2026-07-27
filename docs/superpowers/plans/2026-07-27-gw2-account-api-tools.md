@@ -695,6 +695,16 @@ git commit -m "feat: authenticated Gw2AccountClient with error taxonomy + tokeni
 
 ### Task 6: Identity propagation — spike, contextvar, executor lifecycle
 
+> **Outcome: fallback taken (spike FAILED).** Steps 3–7 below describe the
+> contextvar path, which was never implemented — the spike in Step 1 failed
+> (fastmcp's in-memory transport spawns the server session task at
+> `Client.__aenter__`, before a per-call contextvar `.set()` could take
+> effect). The actual mechanism is the meta/`trust_caller_identity` fallback
+> sketched in Step 2's "If the spike FAILS" paragraph; see
+> `docs/superpowers/specs/2026-07-27-gw2-account-api-design.md` ("Identity
+> resolution") and `src/gw2mcp/mcpserver/person_context.py` for what was
+> actually built and shipped.
+
 **Files:**
 - Create: `src/gw2mcp/mcpserver/person_context.py`
 - Modify: `src/gw2mcp/agent/toolcall.py`
@@ -859,7 +869,7 @@ git commit -m "feat: per-call person identity contextvar set by agent tool execu
 - Test: `tests/test_gw2account_tools.py` (new)
 
 **Interfaces:**
-- Consumes: `person_context.current_person_id`, `persons.get_gw2_key`, `decrypt_gw2_key`, `Gw2AccountClient` + exceptions, `get_access_token` (fastmcp), `ToolError`.
+- Consumes: `person_context.person_id_from_meta` + `TRUSTED_PERSON_META_KEY`, `persons.get_gw2_key`, `decrypt_gw2_key`, `Gw2AccountClient` + exceptions, `get_access_token` + `get_context` (fastmcp), `ToolError`. (`current_person_id`/`ContextVar` no longer exists — Task 6's spike disproved that mechanism; see Task 6's outcome note.)
 - Produces (all in `gw2account_tools.py`):
   - `MAX_ENTRIES = 100`, `MAX_IDS = 50`, `MAX_RESOLUTION_REQUESTS = 7`
   - `REQUIRED_SCOPES: dict[tuple[str, str], list[frozenset[str]]]`
@@ -1025,9 +1035,11 @@ async def test_fetch_rate_limit_and_5xx_raise_toolerror(account_deps, as_person)
 """Grouped MCP tools over the authenticated GW2 API (per-user keys).
 
 Identity comes from the OAuth access token (hosted HTTP clients) or the
-in-process person contextvar (Discord bot); never from the LLM. Auth/key/
-permission failures return structured dicts the agent can relay; upstream
-availability failures raise ToolError (spec: error handling)."""
+in-process trusted request-meta path (Discord bot, gw2mcp_person_id honored
+only when the server was built with trust_caller_identity=True); never from
+the LLM. Auth/key/permission failures return structured dicts the agent can
+relay; upstream availability failures raise ToolError (spec: error
+handling)."""
 
 from __future__ import annotations
 
@@ -1036,7 +1048,7 @@ from typing import Any
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.dependencies import get_access_token, get_context
 
 from gw2mcp.auth import persons
 from gw2mcp.auth.crypto import decrypt_gw2_key
@@ -1049,7 +1061,7 @@ from gw2mcp.mcpserver.gw2account_client import (
     Gw2AccountPermissionError,
     Gw2AccountRateLimited,
 )
-from gw2mcp.mcpserver.person_context import current_person_id
+from gw2mcp.mcpserver.person_context import person_id_from_meta
 
 MAX_ENTRIES = 100
 MAX_IDS = 50
@@ -1129,7 +1141,15 @@ async def _person_id(deps) -> str | None:
             return None
         person = await persons.get_or_create_by_workos_id(deps.pool, sub)
         return person.person_id
-    return current_person_id.get()
+    # Trusted in-process path (Task 6 fallback): person_id rides as MCP
+    # request metadata, honored only when this server instance was built
+    # with trust_caller_identity=True (build_client_factory's in-memory
+    # branch only — never HTTP/stdio). ctx.request_context is None before
+    # the MCP session is established; guard rather than let that raise.
+    ctx = get_context()
+    meta = ctx.request_context.meta if ctx.request_context else None
+    trusted = bool(getattr(ctx.fastmcp, "_gw2mcp_trust_caller_identity", False))
+    return person_id_from_meta(meta, trusted)
 
 
 async def _resolve_account(deps, tool: str, section: str) -> AccountCtx | dict:
