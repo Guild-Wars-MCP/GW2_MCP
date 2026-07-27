@@ -5,9 +5,11 @@ from __future__ import annotations
 import pytest
 import respx
 from cryptography.fernet import Fernet
+from fastmcp import Client
 
 from gw2mcp.auth.crypto import encrypt_gw2_key
 from gw2mcp.mcpserver import gw2account_tools as gat
+from gw2mcp.mcpserver.app import create_server
 
 API = "https://api.guildwars2.com/v2"
 
@@ -143,3 +145,50 @@ async def test_fetch_rate_limit_and_5xx_raise_toolerror(account_deps, as_person)
     respx.get(f"{API}/account").respond(status_code=503)
     with pytest.raises(ToolError, match="unavailable|error"):
         await gat._fetch(account_deps, ctx, "/account")
+
+
+TOKENINFO_ALL = {
+    "id": "x",
+    "name": "k",
+    "permissions": ["account", "wallet", "inventories", "characters", "unlocks", "progression", "builds"],
+}
+
+
+@pytest.fixture
+async def tool_client(account_deps, as_person):
+    server = create_server(account_deps)
+    async with Client(server) as client:
+        yield client
+
+
+@respx.mock
+async def test_my_account_overview(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/account").respond(
+        json={"id": "guid", "name": "Player.1234", "world": 1001, "access": ["GuildWars2"]}
+    )
+    result = await tool_client.call_tool("my_account", {"section": "overview"})
+    assert result.data["name"] == "Player.1234"
+
+
+@respx.mock
+async def test_my_account_wallet_resolves_currency_names(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/currencies", params={"ids": "all"}).respond(
+        json=[{"id": 1, "name": "Coin"}, {"id": 2, "name": "Karma"}]
+    )
+    respx.get(f"{API}/account/wallet").respond(
+        json=[{"id": 1, "value": 123456}, {"id": 2, "value": 500}]
+    )
+    result = await tool_client.call_tool("my_account", {"section": "wallet"})
+    assert {"currency": "Coin", "value": 123456} in result.data["wallet"]
+
+
+@respx.mock
+async def test_my_account_no_key_is_actionable_not_error(account_deps, as_person):
+    account_deps.pool = FakeKeyPool(None)
+    server = create_server(account_deps)
+    async with Client(server) as client:
+        result = await client.call_tool("my_account", {"section": "overview"})
+    assert result.data["gw2_key_stored"] is False

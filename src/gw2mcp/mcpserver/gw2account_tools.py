@@ -199,3 +199,38 @@ async def _fetch(deps, ctx: AccountCtx, path: str, **params: Any):
 
 def register_gw2account_tools(mcp: FastMCP, holder: DepsHolder) -> None:
     """Account tools land in Tasks 8-12; each task appends one @mcp.tool here."""
+
+    @mcp.tool
+    async def my_account(section: str) -> dict:
+        """The user's own GW2 account data (requires their stored API key).
+
+        section="overview": account name, world, access, ranks.
+        section="wallet": currency balances with names (coins: 10000 = 1 gold).
+        If the result contains an "action" field, relay it to the user —
+        it explains how to set up or fix their API key.
+        """
+        if section not in ("overview", "wallet"):
+            raise ToolError('section must be "overview" or "wallet"')
+        deps = await holder.get()
+        ctx = await _resolve_account(deps, "my_account", section)
+        if isinstance(ctx, dict):
+            return ctx
+        if section == "overview":
+            data, refusal = await _fetch(deps, ctx, "/account")
+            if refusal:
+                return refusal
+            data.pop("id", None)
+            return data
+        data, refusal = await _fetch(deps, ctx, "/account/wallet")
+        if refusal:
+            return refusal
+        currencies = await deps.gw2.get_currencies()
+        return {
+            "wallet": [
+                {
+                    "currency": currencies.get(row["id"], {}).get("name", f"currency {row['id']}"),
+                    "value": row["value"],
+                }
+                for row in data
+            ]
+        }

@@ -19,6 +19,7 @@ from gw2mcp.mcpserver.account_routes import (
     register_account_tool,
 )
 from gw2mcp.mcpserver.deps import DepsHolder, ServerDeps
+from gw2mcp.mcpserver.gw2account_tools import register_gw2account_tools
 from gw2mcp.mcpserver.gw2api_tools import register_gw2api_tools
 from gw2mcp.mcpserver.link_routes import register_link_routes
 from gw2mcp.mcpserver.person_gate import PersonGateMiddleware
@@ -63,6 +64,7 @@ def create_server(deps: ServerDeps | None = None, *, trust_caller_identity: bool
     holder = DepsHolder(deps)
     register_wiki_tools(mcp, holder)
     register_gw2api_tools(mcp, holder)
+    register_gw2account_tools(mcp, holder)
     register_account_tool(mcp, holder)
     if link_configured(settings):
         register_link_routes(mcp, holder)
