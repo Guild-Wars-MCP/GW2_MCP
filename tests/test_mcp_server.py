@@ -28,6 +28,7 @@ EXPECTED_TOOLS = {
     "my_storage",
     "my_characters",
     "my_unlocks",
+    "my_progress",
 }
 
 

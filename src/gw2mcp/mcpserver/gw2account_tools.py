@@ -81,6 +81,14 @@ UNLOCK_PATHS = {
 }
 BOUNDED_KINDS = frozenset({"dyes", "minis", "outfits", "gliders", "mounts", "home_nodes"})
 
+PROGRESS_PATHS = {
+    "masteries": "/account/masteries",
+    "raids": "/account/raids",
+    "dungeons": "/account/dungeons",
+    "worldbosses": "/account/worldbosses",
+    "mapchests": "/account/mapchests",
+}
+
 
 def missing_scopes(
     required: list[frozenset[str]], granted: frozenset[str]
@@ -452,3 +460,68 @@ def register_gw2account_tools(mcp: FastMCP, holder: DepsHolder) -> None:
             "unlocked_count": len(unlocked),
             "note": f"Pass check_ids to test specific ids; {supports}.",
         }
+
+    @mcp.tool
+    async def my_progress(
+        kind: str, achievement_ids: list[int] | None = None
+    ) -> dict:
+        """The user's progression (requires their stored API key). kinds:
+        achievements (requires achievement_ids, max 50 — find ids via the
+        wiki or public tools first), masteries, raids, dungeons, worldbosses,
+        mapchests, wizards_vault. raids/dungeons/worldbosses/mapchests list
+        the encounters/chests cleared since their last reset. Note: the GW2
+        API has no per-map/world completion percentage — use achievements.
+        If the result contains an "action" field, relay it to the user.
+        """
+        kinds = set(PROGRESS_PATHS) | {"achievements", "wizards_vault"}
+        if kind not in kinds:
+            raise ToolError(f"kind must be one of {sorted(kinds)}")
+        deps = await holder.get()
+        ctx = await _resolve_account(deps, "my_progress", kind)
+        if isinstance(ctx, dict):
+            return ctx
+        if kind == "achievements":
+            if not achievement_ids:
+                raise ToolError(
+                    "kind=achievements requires achievement_ids (the full "
+                    "account list is thousands of entries)"
+                )
+            if len(achievement_ids) > MAX_IDS:
+                raise ToolError(f"achievement_ids accepts at most {MAX_IDS} ids")
+            data, refusal = await _fetch(
+                deps,
+                ctx,
+                "/account/achievements",
+                ids=",".join(map(str, achievement_ids)),
+            )
+            if refusal:
+                return refusal
+            names, _ = await deps.gw2.get_achievements_bulk(
+                achievement_ids, max_requests=MAX_RESOLUTION_REQUESTS
+            )
+            return {
+                "achievements": [
+                    {
+                        "id": row["id"],
+                        "name": names.get(row["id"], {}).get("name"),
+                        **{
+                            f: row[f]
+                            for f in ("current", "max", "done", "repeated", "bits")
+                            if f in row
+                        },
+                    }
+                    for row in data
+                ]
+            }
+        if kind == "wizards_vault":
+            daily, refusal = await _fetch(deps, ctx, "/account/wizardsvault/daily")
+            if refusal:
+                return refusal
+            weekly, refusal = await _fetch(deps, ctx, "/account/wizardsvault/weekly")
+            return refusal or {"daily": daily, "weekly": weekly}
+        data, refusal = await _fetch(deps, ctx, PROGRESS_PATHS[kind])
+        if refusal:
+            return refusal
+        if kind in ("raids", "dungeons", "worldbosses", "mapchests"):
+            return {"kind": kind, "cleared": data}
+        return {"kind": kind, "data": data}

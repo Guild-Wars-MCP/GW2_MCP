@@ -326,3 +326,52 @@ async def test_my_unlocks_too_many_check_ids(tool_client):
         await tool_client.call_tool(
             "my_unlocks", {"kind": "recipes", "check_ids": list(range(51))}
         )
+
+
+@respx.mock
+async def test_my_progress_achievements_requires_and_resolves_ids(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/account/achievements", params={"ids": "1840"}).respond(
+        json=[{"id": 1840, "current": 3, "max": 8, "done": False}]
+    )
+    respx.get(f"{API}/achievements", params={"ids": "1840"}).respond(
+        json=[{"id": 1840, "name": "Daily Completionist"}]
+    )
+    result = await tool_client.call_tool(
+        "my_progress", {"kind": "achievements", "achievement_ids": [1840]}
+    )
+    assert result.data["achievements"] == [
+        {"id": 1840, "name": "Daily Completionist", "current": 3, "max": 8, "done": False}
+    ]
+
+
+@respx.mock
+async def test_my_progress_achievements_without_ids_is_error(tool_client):
+    import pytest as _pytest
+
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    with _pytest.raises(Exception, match="achievement_ids"):
+        await tool_client.call_tool("my_progress", {"kind": "achievements"})
+
+
+@respx.mock
+async def test_my_progress_raids_whole(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/account/raids").respond(json=["gorseval", "sabetha"])
+    result = await tool_client.call_tool("my_progress", {"kind": "raids"})
+    assert result.data["cleared"] == ["gorseval", "sabetha"]
+
+
+@respx.mock
+async def test_my_progress_wizards_vault(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/account/wizardsvault/daily").respond(
+        json={"meta_progress_current": 2, "meta_progress_complete": 4, "objectives": []}
+    )
+    respx.get(f"{API}/account/wizardsvault/weekly").respond(
+        json={"meta_progress_current": 1, "meta_progress_complete": 8, "objectives": []}
+    )
+    result = await tool_client.call_tool("my_progress", {"kind": "wizards_vault"})
+    assert result.data["daily"]["meta_progress_current"] == 2
+    assert result.data["weekly"]["meta_progress_complete"] == 8
