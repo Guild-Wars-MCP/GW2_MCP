@@ -88,3 +88,46 @@ def register_gw2api_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         """Fetch today's daily fractal achievements from the official API."""
         deps = await holder.get()
         return await _guard(deps.gw2.get_daily_fractals())
+
+    @mcp.tool
+    async def find_recipes_for_item(item_id: int) -> dict:
+        """Find crafting recipe ids that PRODUCE the given item id.
+
+        Use after search_items: item ids and recipe ids are different id
+        spaces. Follow up with get_recipe for ingredients, and
+        my_unlocks(kind="recipes", check_ids=[...]) to see if the user has
+        learned a recipe. Empty recipe_ids means the item is not craftable.
+        """
+        deps = await holder.get()
+        recipe_ids = await _guard(deps.gw2.find_recipes_for_item(item_id))
+        return {"item_id": item_id, "recipe_ids": recipe_ids}
+
+    @mcp.tool
+    async def get_recipe(recipe_id: int) -> dict:
+        """Fetch a crafting recipe by recipe id: disciplines, required
+        rating, output item, and ingredients (item ids resolved to names).
+        """
+        deps = await holder.get()
+        recipe = await _guard(deps.gw2.get_recipe(recipe_id))
+        ingredient_ids = [i["item_id"] for i in recipe.get("ingredients", [])]
+        wanted = ingredient_ids + [recipe.get("output_item_id")]
+        items, _ = await _guard(deps.gw2.get_items_bulk([i for i in wanted if i]))
+        out_id = recipe.get("output_item_id")
+        return {
+            "recipe_id": recipe["id"],
+            "disciplines": recipe.get("disciplines", []),
+            "min_rating": recipe.get("min_rating"),
+            "output_item": {
+                "item_id": out_id,
+                "name": items.get(out_id, {}).get("name"),
+                "count": recipe.get("output_item_count", 1),
+            },
+            "ingredients": [
+                {
+                    "item_id": i["item_id"],
+                    "name": items.get(i["item_id"], {}).get("name"),
+                    "count": i["count"],
+                }
+                for i in recipe.get("ingredients", [])
+            ],
+        }

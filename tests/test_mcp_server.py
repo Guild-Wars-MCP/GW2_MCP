@@ -22,6 +22,8 @@ EXPECTED_TOOLS = {
     "get_daily_fractals",
     "search_waypoints",
     "account_info",
+    "find_recipes_for_item",
+    "get_recipe",
 }
 
 
@@ -134,3 +136,26 @@ def test_build_auth_configured_returns_provider(settings):
     settings.authkit_domain = "https://x.authkit.app"
     settings.public_base_url = "https://gw2.example.com"
     assert build_auth(settings) is not None
+
+
+GW2_API = "https://api.guildwars2.com/v2"
+
+
+@respx.mock
+async def test_recipe_tools_roundtrip(server_deps):
+    respx.get(f"{GW2_API}/build").respond(json={"id": 155000})
+    respx.get(f"{GW2_API}/recipes/search", params={"output": "46742"}).respond(json=[7319])
+    respx.get(f"{GW2_API}/recipes/7319").respond(
+        json={"id": 7319, "output_item_id": 46742, "disciplines": ["Weaponsmith"],
+              "min_rating": 450, "ingredients": [{"item_id": 19685, "count": 50}]}
+    )
+    respx.get(f"{GW2_API}/items", params={"ids": "19685,46742"}).respond(
+        json=[{"id": 19685, "name": "Mithril Ingot"}, {"id": 46742, "name": "Spiritwood Plank"}]
+    )
+    server = create_server(server_deps)
+    async with Client(server) as client:
+        found = await client.call_tool("find_recipes_for_item", {"item_id": 46742})
+        assert found.data["recipe_ids"] == [7319]
+        recipe = await client.call_tool("get_recipe", {"recipe_id": 7319})
+    assert recipe.data["output_item"]["name"] == "Spiritwood Plank"
+    assert recipe.data["ingredients"][0] == {"item_id": 19685, "name": "Mithril Ingot", "count": 50}
