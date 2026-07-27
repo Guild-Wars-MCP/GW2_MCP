@@ -2,7 +2,7 @@
 
 AuthKit login → signed session cookie → key form. The key never transits the
 LLM: the agent only ever hands out the static /account URL (account_info
-tool). All responses go through webutil for no-store/no-referrer/CSP; every
+tool). All responses go through webutil for no-store/referrer/CSP hygiene; every
 interpolated value is html.escape()d.
 """
 

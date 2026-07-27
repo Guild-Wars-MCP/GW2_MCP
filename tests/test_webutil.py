@@ -22,7 +22,9 @@ def _request(headers: dict[str, str]) -> Request:
 def test_page_carries_hygiene_headers():
     resp = webutil.page("<h2>hi</h2>")
     assert resp.headers["cache-control"] == "no-store"
-    assert resp.headers["referrer-policy"] == "no-referrer"
+    # same-origin, not no-referrer: no-referrer makes browsers send
+    # "Origin: null" on same-origin form POSTs, which origin_ok() rejects.
+    assert resp.headers["referrer-policy"] == "same-origin"
     assert (
         resp.headers["content-security-policy"]
         == "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
@@ -81,6 +83,10 @@ def test_origin_ok():
     assert (
         webutil.origin_ok(_request({"origin": "https://evil.example.com"}), s) is False
     )
+    # "null" is what sandboxed iframes and data: URLs send — must stay
+    # rejected. (Our own pages avoid tripping this because SECURITY_HEADERS
+    # uses Referrer-Policy: same-origin, not no-referrer.)
+    assert webutil.origin_ok(_request({"origin": "null"}), s) is False
 
 
 def test_delete_cookie_emits_expiring_set_cookie():

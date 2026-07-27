@@ -19,7 +19,11 @@ from gw2mcp.common.settings import Settings
 
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
-    "Referrer-Policy": "no-referrer",
+    # same-origin, NOT no-referrer: browsers derive the Origin header through
+    # the referrer policy, so no-referrer turns same-origin form POSTs into
+    # "Origin: null" and origin_ok() would reject our own /account form.
+    # same-origin still sends nothing to external hosts.
+    "Referrer-Policy": "same-origin",
     "Content-Security-Policy": (
         "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
     ),

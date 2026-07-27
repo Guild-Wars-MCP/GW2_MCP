@@ -172,7 +172,11 @@ boundary, and this endpoint replaces/deletes a stored credential:
 ### Response hygiene (secret retention)
 
 All `/account` and `/link` HTML responses carry `Cache-Control: no-store` and
-`Referrer-Policy: no-referrer`. The submitted key is never echoed into HTML —
+`Referrer-Policy: same-origin` (not `no-referrer`: browsers derive the `Origin`
+header through the referrer policy, so `no-referrer` degrades same-origin form
+POSTs to `Origin: null` and the Origin CSRF layer would reject our own form;
+`same-origin` still sends no referrer to external hosts). The submitted key is
+never echoed into HTML —
 not on success, not in error messages; the key input renders empty on
 validation failure. After a successful save or clear, the response is a
 redirect back to `GET /account` (POST/Redirect/GET), so refresh and history
@@ -249,7 +253,7 @@ Follow existing patterns:
   failures write nothing; a confirm token replayed after the nonce cookie is
   gone fails.
 - **Response hygiene**: account responses carry `Cache-Control: no-store` and
-  `Referrer-Policy: no-referrer`; successful save/clear returns a redirect;
+  `Referrer-Policy: same-origin`; successful save/clear returns a redirect;
   the submitted key never appears in any response body.
 - **Tool**: `account_info` with and without an access token.
 
