@@ -400,8 +400,10 @@ def register_gw2account_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         # Check before fetching unlocked data: an unsupported kind can't
         # honor list_missing/name_filter regardless of what's unlocked, so
         # there's no need to hit the (potentially large) /account/<kind>
-        # endpoint just to discard the result.
-        if (list_missing or name_filter) and kind not in BOUNDED_KINDS:
+        # endpoint just to discard the result. check_ids always wins over
+        # an incompatible list_missing/name_filter (matches the brief's
+        # original control flow, where check_ids is checked first).
+        if check_ids is None and (list_missing or name_filter) and kind not in BOUNDED_KINDS:
             return {
                 "kind": kind,
                 "error": (

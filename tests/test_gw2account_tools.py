@@ -309,6 +309,16 @@ async def test_my_unlocks_list_missing_unsupported_kind(tool_client):
     assert "not supported" in result.data["error"]
 
 
+@respx.mock
+async def test_my_unlocks_check_ids_wins_over_list_missing(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/account/skins").respond(json=[123, 456])
+    result = await tool_client.call_tool(
+        "my_unlocks", {"kind": "skins", "check_ids": [123], "list_missing": True}
+    )
+    assert result.data["results"] == {"123": True}
+
+
 async def test_my_unlocks_too_many_check_ids(tool_client):
     import pytest as _pytest
 
