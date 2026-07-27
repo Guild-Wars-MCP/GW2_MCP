@@ -16,6 +16,7 @@ import httpx
 from gw2mcp.common.db import create_pool
 from gw2mcp.common.settings import Settings, get_settings
 from gw2mcp.mcpserver.cache import CacheRepo, PostgresCacheRepo
+from gw2mcp.mcpserver.gw2account_client import Gw2AccountClient
 from gw2mcp.mcpserver.gw2api_client import Gw2ApiClient
 from gw2mcp.mcpserver.nameindex import NameIndexRepo
 from gw2mcp.mcpserver.poi_index import PoiIndexRepo
@@ -31,6 +32,7 @@ class ServerDeps:
     cache: CacheRepo
     wiki: WikiClient
     gw2: Gw2ApiClient
+    gw2account: Gw2AccountClient
 
     @classmethod
     async def build(cls, settings: Settings | None = None) -> "ServerDeps":
@@ -47,7 +49,16 @@ class ServerDeps:
         names = NameIndexRepo(pool, http, settings)
         pois = PoiIndexRepo(pool, http, settings)
         gw2 = Gw2ApiClient(http, cache, names, pois, settings)
-        return cls(settings=settings, pool=pool, http=http, cache=cache, wiki=wiki, gw2=gw2)
+        gw2account = Gw2AccountClient(http, settings)
+        return cls(
+            settings=settings,
+            pool=pool,
+            http=http,
+            cache=cache,
+            wiki=wiki,
+            gw2=gw2,
+            gw2account=gw2account,
+        )
 
     async def aclose(self) -> None:
         await self.http.aclose()

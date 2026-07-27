@@ -8,6 +8,7 @@ import pytest
 from gw2mcp.agent.types import LLMResponse, ToolCall, ToolResult, Usage
 from gw2mcp.common.settings import Settings
 from gw2mcp.mcpserver.deps import ServerDeps
+from gw2mcp.mcpserver.gw2account_client import Gw2AccountClient
 from gw2mcp.mcpserver.gw2api_client import Gw2ApiClient
 from gw2mcp.mcpserver.ratelimit import AsyncRateLimiter
 from gw2mcp.mcpserver.wiki_client import WikiClient
@@ -230,7 +231,14 @@ def gw2_client(http_client, cache, name_index, poi_index, settings) -> Gw2ApiCli
 
 
 @pytest.fixture
-def server_deps(settings, cache, http_client, wiki_client, gw2_client) -> ServerDeps:
+def gw2account_client(http_client, settings) -> Gw2AccountClient:
+    return Gw2AccountClient(http_client, settings)
+
+
+@pytest.fixture
+def server_deps(
+    settings, cache, http_client, wiki_client, gw2_client, gw2account_client
+) -> ServerDeps:
     return ServerDeps(
         settings=settings,
         pool=None,
@@ -238,4 +246,5 @@ def server_deps(settings, cache, http_client, wiki_client, gw2_client) -> Server
         cache=cache,
         wiki=wiki_client,
         gw2=gw2_client,
+        gw2account=gw2account_client,
     )
