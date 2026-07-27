@@ -102,7 +102,7 @@ class Gw2AccountClient:
         if resp.status_code == 403:
             try:
                 text = resp.json().get("text", "")
-            except Exception:
+            except (ValueError, AttributeError):
                 text = ""
             raise Gw2AccountPermissionError(text)
         if resp.status_code == 404:
