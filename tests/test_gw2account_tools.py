@@ -192,3 +192,22 @@ async def test_my_account_no_key_is_actionable_not_error(account_deps, as_person
     async with Client(server) as client:
         result = await client.call_tool("my_account", {"section": "overview"})
     assert result.data["gw2_key_stored"] is False
+
+
+@respx.mock
+async def test_my_storage_materials_resolves_and_filters(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/account/materials").respond(
+        json=[{"id": 19685, "category": 5, "count": 77},
+              {"id": 19700, "category": 5, "count": 0}]
+    )
+    respx.get(f"{API}/items", params={"ids": "19685"}).respond(
+        json=[{"id": 19685, "name": "Mithril Ingot"}]
+    )
+    result = await tool_client.call_tool(
+        "my_storage", {"section": "materials", "name_filter": "mithril"}
+    )
+    assert result.data["entries"] == [
+        {"item_id": 19685, "name": "Mithril Ingot", "count": 77}
+    ]

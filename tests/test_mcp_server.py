@@ -25,6 +25,7 @@ EXPECTED_TOOLS = {
     "find_recipes_for_item",
     "get_recipe",
     "my_account",
+    "my_storage",
 }
 
 

@@ -27,6 +27,7 @@ from gw2mcp.mcpserver.gw2account_client import (
     Gw2AccountPermissionError,
     Gw2AccountRateLimited,
 )
+from gw2mcp.mcpserver.gw2account_shape import shape_materials, shape_slots
 from gw2mcp.mcpserver.person_context import person_id_from_meta
 
 MAX_ENTRIES = 100
@@ -234,3 +235,42 @@ def register_gw2account_tools(mcp: FastMCP, holder: DepsHolder) -> None:
                 for row in data
             ]
         }
+
+    @mcp.tool
+    async def my_storage(section: str, name_filter: str | None = None) -> dict:
+        """The user's account-wide storage: bank, material storage, or shared
+        inventory slots (requires their stored API key).
+
+        Item stacks come back aggregated with names resolved; pass
+        name_filter (substring) to narrow — responses cap at 100 entries.
+        If the result contains an "action" field, relay it to the user.
+        """
+        paths = {
+            "bank": "/account/bank",
+            "materials": "/account/materials",
+            "shared": "/account/inventory",
+        }
+        if section not in paths:
+            raise ToolError('section must be "bank", "materials" or "shared"')
+        deps = await holder.get()
+        ctx = await _resolve_account(deps, "my_storage", section)
+        if isinstance(ctx, dict):
+            return ctx
+        data, refusal = await _fetch(deps, ctx, paths[section])
+        if refusal:
+            return refusal
+        rows = [r for r in data if r]
+        ids = [r["id"] for r in rows if r.get("count")]
+        items, exhausted = await deps.gw2.get_items_bulk(
+            ids, max_requests=MAX_RESOLUTION_REQUESTS
+        )
+        if section == "materials":
+            out = shape_materials(rows, items, name_filter, MAX_ENTRIES)
+        else:
+            out = shape_slots(data, items, name_filter, MAX_ENTRIES)
+        if exhausted:
+            out["note"] = (
+                out.get("note", "")
+                + " Some item names unresolved (request budget) — ids shown raw."
+            ).strip()
+        return out
