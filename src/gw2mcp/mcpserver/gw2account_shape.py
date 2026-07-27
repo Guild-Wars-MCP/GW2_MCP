@@ -52,6 +52,8 @@ def shape_slots(
         )
         if slot.get("binding") is not None:
             entry["binding"] = slot["binding"]
+        if slot.get("bound_to") is not None:
+            entry["bound_to"] = slot["bound_to"]
         entry["count"] += slot["count"]
     return _finish(list(aggregated.values()) + kept, name_filter, max_entries)
 

@@ -39,6 +39,20 @@ def test_name_filter_and_unresolved_names():
     assert "item 99999" in [e["name"] for e in out_all["entries"]]
 
 
+def test_commodities_aggregate_by_bound_to_too():
+    slots = [
+        {"id": 19685, "count": 3, "binding": "Character", "bound_to": "Alice"},
+        {"id": 19685, "count": 4, "binding": "Character", "bound_to": "Bob"},
+    ]
+    out = shape_slots(slots, ITEMS, None)
+    by_bound_to = {e["bound_to"]: e for e in out["entries"]}
+    assert set(by_bound_to) == {"Alice", "Bob"}
+    assert by_bound_to["Alice"]["count"] == 3
+    assert by_bound_to["Alice"]["binding"] == "Character"
+    assert by_bound_to["Bob"]["count"] == 4
+    assert by_bound_to["Bob"]["binding"] == "Character"
+
+
 def test_truncation_flag():
     slots = [{"id": 1000 + i, "count": 1} for i in range(150)]
     out = shape_slots(slots, {}, None, max_entries=100)
