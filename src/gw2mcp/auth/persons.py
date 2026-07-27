@@ -89,6 +89,14 @@ async def set_gw2_key(pool, person_id: str, ciphertext: bytes | None) -> None:
     )
 
 
+async def get_gw2_key(pool, person_id: str) -> bytes | None:
+    row = await pool.fetchrow(
+        "select gw2_api_key_ciphertext as ciphertext from persons where person_id = $1",
+        person_id,
+    )
+    return row["ciphertext"] if row else None
+
+
 async def has_gw2_key(pool, person_id: str) -> bool:
     row = await pool.fetchrow(
         "select gw2_api_key_ciphertext is not null as has_key from persons where person_id = $1",

@@ -10,6 +10,7 @@ import asyncpg
 from gw2mcp.auth.persons import (
     LinkOutcome,
     PersonRow,
+    get_gw2_key,
     get_or_create_by_workos_id,
     has_discord_link,
     has_gw2_key,
@@ -106,3 +107,13 @@ async def test_has_discord_link_true():
 async def test_has_discord_link_false():
     pool = FakePool(rows=[None])
     assert await has_discord_link(pool, str(PID)) is False
+
+
+async def test_get_gw2_key_returns_ciphertext():
+    pool = FakePool(rows=[{"ciphertext": b"blob"}])
+    assert await get_gw2_key(pool, str(PID)) == b"blob"
+
+
+async def test_get_gw2_key_missing_person_or_key():
+    pool = FakePool(rows=[None])
+    assert await get_gw2_key(pool, str(PID)) is None

@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     gw2_static_ttl_s: int = 14 * 24 * 3600  # belt-and-suspenders; build id is in the key
     gw2_build_ttl_s: int = 300
     gw2_daily_ttl_s: int = 3600
+    gw2_account_ttl_s: int = 60  # private account data, in-memory cache only
+    gw2_tokeninfo_ttl_s: int = 300
 
     # MCP transport: unset -> in-memory server in the same process
     mcp_server_url: str = ""
