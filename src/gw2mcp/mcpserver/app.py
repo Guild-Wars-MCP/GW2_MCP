@@ -64,6 +64,9 @@ def create_server(deps: ServerDeps | None = None, *, trust_caller_identity: bool
     # remote callers cannot spoof gw2mcp_person_id request meta.
     mcp._gw2mcp_trust_caller_identity = trust_caller_identity
     holder = DepsHolder(deps)
+    # In-process callers — the Discord bot's /setkey — use this to invalidate
+    # per-person account caches after a key change.
+    mcp._gw2mcp_deps_holder = holder
     register_wiki_tools(mcp, holder)
     register_gw2api_tools(mcp, holder)
     register_gw2account_tools(mcp, holder)

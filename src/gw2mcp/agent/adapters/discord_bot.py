@@ -18,6 +18,7 @@ import logging
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
+from typing import Callable
 
 import discord
 from discord import app_commands
@@ -42,7 +43,7 @@ from gw2mcp.agent.adapters.discord_render import (
 )
 from gw2mcp.agent.core import AgentCore
 from gw2mcp.agent.gating import AdmissionGate, Verdict
-from gw2mcp.agent.mcp_client import build_client_factory
+from gw2mcp.agent.mcp_client import AgentMcpClient, build_client_factory
 from gw2mcp.agent.types import UserContext
 from gw2mcp.auth import persons
 from gw2mcp.auth.crypto import encrypt_gw2_key
@@ -93,6 +94,11 @@ class BotDeps:
     pool: LazyPool
     agent: AgentCore
     settings: Settings
+    # Same factory passed to AgentCore. In the in-memory branch it carries an
+    # `inmemory_server` attribute (see mcp_client.build_client_factory) that
+    # /setkey uses to invalidate that person's cached account data in this
+    # process; the HTTP branch has none, and the invalidation call is a no-op.
+    client_factory: Callable[[], AgentMcpClient]
     # One lock per user id, created on demand: serializes a single user's own
     # concurrent /ask calls so one spammer can't race the gate's
     # read-then-decide window (cross-user bursts remain possible; accepted
@@ -191,6 +197,17 @@ async def handle_whoami(interaction, deps: BotDeps) -> None:
     await interaction.response.send_message(whoami_message(person.tier, has_key), ephemeral=True)
 
 
+async def _invalidate_inprocess_account_cache(deps: BotDeps, person_id: str) -> None:
+    """Mirrors account_routes.py's hosted /account/key handler: same-process
+    key change must not leave stale account/tokeninfo cache entries behind
+    (spec: caching and retention). No-op over the HTTP client-factory branch,
+    which has no in-memory server to reach."""
+    server = getattr(deps.client_factory, "inmemory_server", None)
+    if server is not None:
+        mcp_deps = await server._gw2mcp_deps_holder.get()
+        mcp_deps.gw2account.invalidate_person(person_id)
+
+
 async def handle_setkey_submit(interaction, key_text: str, deps: BotDeps) -> None:
     pool = await deps.pool.get()
     if pool is None:
@@ -203,10 +220,12 @@ async def handle_setkey_submit(interaction, key_text: str, deps: BotDeps) -> Non
     key_text = key_text.strip()
     if not key_text:
         await persons.set_gw2_key(pool, person.person_id, None)
+        await _invalidate_inprocess_account_cache(deps, person.person_id)
         await interaction.response.send_message(SETKEY_CLEARED, ephemeral=True)
         return
     ciphertext = encrypt_gw2_key(deps.settings.gw2_key_encryption_key, key_text)
     await persons.set_gw2_key(pool, person.person_id, ciphertext)
+    await _invalidate_inprocess_account_cache(deps, person.person_id)
     await interaction.response.send_message(SETKEY_SAVED, ephemeral=True)
 
 
@@ -233,11 +252,13 @@ class GW2Bot(discord.Client):
         # One pool shared by the gate's reads and AgentCore's trace writes:
         # enforcement and accounting degrade together (fail closed).
         pool = LazyPool(settings.database_url, max_size=settings.discord_db_pool_size)
+        client_factory = build_client_factory(settings)
         self._deps = BotDeps(
             gate=AdmissionGate(settings),
             pool=pool,
-            agent=AgentCore(settings, build_client_factory(settings), pool=pool),
+            agent=AgentCore(settings, client_factory, pool=pool),
             settings=settings,
+            client_factory=client_factory,
         )
         self._register_commands()
 

@@ -68,11 +68,28 @@ class AgentMcpClient:
 
 def build_client_factory(settings: Settings) -> Callable[[], AgentMcpClient]:
     """The transport policy shared by every local adapter (REPL, Discord):
-    HTTP if MCP_SERVER_URL is set, else an in-process server."""
+    HTTP if MCP_SERVER_URL is set, else an in-process server.
+
+    The returned factory also carries an `inmemory_server` attribute — None
+    for the HTTP branch, the live FastMCP server for the in-memory branch —
+    so in-process callers (the Discord bot's /setkey) can reach the server's
+    DepsHolder to invalidate a person's cached account data.
+    """
     if settings.mcp_server_url:
         url = settings.mcp_server_url
-        return lambda: AgentMcpClient.from_http(url)
+
+        def http_factory() -> AgentMcpClient:
+            return AgentMcpClient.from_http(url)
+
+        http_factory.inmemory_server = None
+        return http_factory
+
     from gw2mcp.mcpserver.app import create_server
 
     server = create_server(trust_caller_identity=True)
-    return lambda: AgentMcpClient.from_inmemory(server)
+
+    def inmemory_factory() -> AgentMcpClient:
+        return AgentMcpClient.from_inmemory(server)
+
+    inmemory_factory.inmemory_server = server
+    return inmemory_factory

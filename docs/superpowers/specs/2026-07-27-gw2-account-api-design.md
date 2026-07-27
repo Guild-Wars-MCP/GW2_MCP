@@ -63,8 +63,12 @@ IDs, while `search_items` returns item IDs.
   are **never** written to the Postgres cache — bank contents, inventories,
   unlocks, and progress must not persist in the database, its backups, or
   operator view. Same-process key change/removal (`set_gw2_key`) invalidates
-  the person's entries; across processes (bot vs hosted server), the 60 s
-  TTL bounds staleness. Error responses are never cached.
+  the person's entries in that process's cache — both the hosted `/account`
+  route and the Discord bot's `/setkey` do this, the latter by reaching the
+  in-memory server's `DepsHolder` via the agent's client factory
+  (`build_client_factory`'s `inmemory_server` attribute); across processes
+  (bot vs hosted server), the 60 s TTL bounds staleness. Error responses are
+  never cached.
 - **Tokeninfo: in-memory, ~5 min per person**, refreshed immediately when a
   scope check disagrees with an upstream 403.
 - **Static public data** (items, currencies, recipes, unlock catalogs) stays

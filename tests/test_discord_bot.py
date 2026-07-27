@@ -154,12 +154,62 @@ class FakeAgentCore:
         return _answer(self._text)
 
 
-def _deps(settings, gate=None, agent=None, pool=None) -> BotDeps:
+def _http_client_factory():
+    """Stand-in for build_client_factory's HTTP branch: no inmemory_server
+    attribute, so cache-invalidation call sites must treat it as absent."""
+
+    def factory():
+        raise NotImplementedError("not used in these tests")
+
+    return factory
+
+
+class FakeGw2AccountClient:
+    def __init__(self) -> None:
+        self.invalidated: list[str] = []
+
+    def invalidate_person(self, person_id: str) -> None:
+        self.invalidated.append(person_id)
+
+
+class FakeMcpDeps:
+    def __init__(self) -> None:
+        self.gw2account = FakeGw2AccountClient()
+
+
+class FakeDepsHolder:
+    def __init__(self) -> None:
+        self.deps = FakeMcpDeps()
+
+    async def get(self) -> FakeMcpDeps:
+        return self.deps
+
+
+class FakeInMemoryServer:
+    """Stand-in for the fastmcp FastMCP server object build_client_factory's
+    in-memory branch exposes via factory.inmemory_server."""
+
+    def __init__(self) -> None:
+        self._gw2mcp_deps_holder = FakeDepsHolder()
+
+
+def _inmemory_client_factory() -> tuple[object, FakeInMemoryServer]:
+    server = FakeInMemoryServer()
+
+    def factory():
+        raise NotImplementedError("not used in these tests")
+
+    factory.inmemory_server = server
+    return factory, server
+
+
+def _deps(settings, gate=None, agent=None, pool=None, client_factory=None) -> BotDeps:
     return BotDeps(
         gate=gate or FakeGate(),
         pool=pool or FakePoolHandle(),
         agent=agent or FakeAgentCore(),
         settings=settings,
+        client_factory=client_factory or _http_client_factory(),
     )
 
 
@@ -505,3 +555,69 @@ async def test_setkey_pool_unavailable(settings):
     interaction = FakeInteraction()
     await handle_setkey_submit(interaction, "key", _deps(settings, pool=FakePoolHandle()))
     assert interaction.sent_messages[-1] == LINK_UNAVAILABLE
+
+
+async def test_setkey_save_invalidates_inprocess_account_cache(settings, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    settings.gw2_key_encryption_key = Fernet.generate_key().decode()
+
+    async def fake_set(pool, person_id, ciphertext):
+        pass
+
+    async def linked(pool, discord_user_id):
+        return PersonRow(person_id="00000000-0000-0000-0000-000000000001", tier="linked")
+
+    monkeypatch.setattr(discord_bot.persons, "resolve_discord", linked)
+    monkeypatch.setattr(discord_bot.persons, "set_gw2_key", fake_set)
+    factory, server = _inmemory_client_factory()
+    interaction = FakeInteraction()
+    await handle_setkey_submit(
+        interaction,
+        "MY-GW2-KEY",
+        _deps(settings, pool=AvailablePoolHandle(), client_factory=factory),
+    )
+    assert server._gw2mcp_deps_holder.deps.gw2account.invalidated == [
+        "00000000-0000-0000-0000-000000000001"
+    ]
+
+
+async def test_setkey_clear_invalidates_inprocess_account_cache(settings, monkeypatch):
+    async def fake_set(pool, person_id, ciphertext):
+        pass
+
+    async def linked(pool, discord_user_id):
+        return PersonRow(person_id="00000000-0000-0000-0000-000000000001", tier="linked")
+
+    monkeypatch.setattr(discord_bot.persons, "resolve_discord", linked)
+    monkeypatch.setattr(discord_bot.persons, "set_gw2_key", fake_set)
+    factory, server = _inmemory_client_factory()
+    interaction = FakeInteraction()
+    await handle_setkey_submit(
+        interaction,
+        "   ",
+        _deps(settings, pool=AvailablePoolHandle(), client_factory=factory),
+    )
+    assert server._gw2mcp_deps_holder.deps.gw2account.invalidated == [
+        "00000000-0000-0000-0000-000000000001"
+    ]
+
+
+async def test_setkey_over_http_does_not_touch_inmemory_cache(settings, monkeypatch):
+    """HTTP-branch factories have no inmemory_server attribute — the
+    invalidation call site must no-op rather than raise."""
+    from cryptography.fernet import Fernet
+
+    settings.gw2_key_encryption_key = Fernet.generate_key().decode()
+
+    async def fake_set(pool, person_id, ciphertext):
+        pass
+
+    async def linked(pool, discord_user_id):
+        return PersonRow(person_id="00000000-0000-0000-0000-000000000001", tier="linked")
+
+    monkeypatch.setattr(discord_bot.persons, "resolve_discord", linked)
+    monkeypatch.setattr(discord_bot.persons, "set_gw2_key", fake_set)
+    interaction = FakeInteraction()
+    await handle_setkey_submit(interaction, "key", _deps(settings, pool=AvailablePoolHandle()))
+    assert interaction.sent_messages[-1] == SETKEY_SAVED
