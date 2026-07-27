@@ -26,6 +26,7 @@ EXPECTED_TOOLS = {
     "get_recipe",
     "my_account",
     "my_storage",
+    "my_characters",
 }
 
 

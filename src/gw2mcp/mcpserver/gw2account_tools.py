@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -274,3 +275,87 @@ def register_gw2account_tools(mcp: FastMCP, holder: DepsHolder) -> None:
                 + " Some item names unresolved (request budget) — ids shown raw."
             ).strip()
         return out
+
+    @mcp.tool
+    async def my_characters(
+        section: str = "list", name: str | None = None, name_filter: str | None = None
+    ) -> dict:
+        """The user's characters (requires their stored API key).
+
+        section="list" (no name needed): character names.
+        With name: "overview" (core stats), "inventory" (bag contents,
+        aggregated, name_filter supported), "equipment" (worn gear with
+        upgrades/stats preserved), "crafting" (disciplines + ratings).
+        If the result contains an "action" field, relay it to the user.
+        """
+        sections = ("list", "overview", "inventory", "equipment", "crafting")
+        if section not in sections:
+            raise ToolError(f"section must be one of {sections}")
+        if section != "list" and not name:
+            raise ToolError(f'section "{section}" requires a character name')
+        deps = await holder.get()
+        ctx = await _resolve_account(deps, "my_characters", section)
+        if isinstance(ctx, dict):
+            return ctx
+        if section == "list":
+            data, refusal = await _fetch(deps, ctx, "/characters")
+            return refusal or {"characters": data}
+        sub = {
+            "overview": "core",
+            "inventory": "inventory",
+            "equipment": "equipment",
+            "crafting": "crafting",
+        }[section]
+        try:
+            data, refusal = await _fetch(
+                deps, ctx, f"/characters/{quote(name, safe='')}/{sub}"
+            )
+        except Gw2AccountNotFound:
+            names, refusal = await _fetch(deps, ctx, "/characters")
+            return refusal or {
+                "error": f"No character named {name!r} on this account.",
+                "characters": names,
+            }
+        if refusal:
+            return refusal
+        if section == "overview":
+            return {"character": data}
+        if section == "crafting":
+            return {"crafting": data.get("crafting", [])}
+        if section == "inventory":
+            slots = [
+                slot
+                for bag in data.get("bags") or []
+                if bag
+                for slot in bag.get("inventory", [])
+            ]
+            ids = [s["id"] for s in slots if s]
+            items, exhausted = await deps.gw2.get_items_bulk(
+                ids, max_requests=MAX_RESOLUTION_REQUESTS
+            )
+            out = shape_slots(slots, items, name_filter, MAX_ENTRIES)
+            if exhausted:
+                out["note"] = (
+                    out.get("note", "")
+                    + " Some item names unresolved (request budget)."
+                ).strip()
+            return out
+        # equipment: preserve slot + metadata, resolve names
+        gear = data.get("equipment", [])
+        ids = [g["id"] for g in gear]
+        items, _ = await deps.gw2.get_items_bulk(ids, max_requests=MAX_RESOLUTION_REQUESTS)
+        return {
+            "equipment": [
+                {
+                    "slot": g.get("slot") or g.get("location"),
+                    "item_id": g["id"],
+                    "name": items.get(g["id"], {}).get("name") or f"item {g['id']}",
+                    **{
+                        f: g[f]
+                        for f in ("upgrades", "infusions", "stats", "skin", "binding", "tabs")
+                        if f in g
+                    },
+                }
+                for g in gear
+            ]
+        }

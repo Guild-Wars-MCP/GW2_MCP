@@ -211,3 +211,44 @@ async def test_my_storage_materials_resolves_and_filters(tool_client):
     assert result.data["entries"] == [
         {"item_id": 19685, "name": "Mithril Ingot", "count": 77}
     ]
+
+
+@respx.mock
+async def test_my_characters_list_and_inventory(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/characters").respond(json=["Rytlock Jr", "Second Char"])
+    respx.get(f"{API}/characters/Rytlock%20Jr/inventory").respond(
+        json={"bags": [{"id": 9, "size": 4,
+                        "inventory": [{"id": 19685, "count": 3}, None]}]}
+    )
+    respx.get(f"{API}/items", params={"ids": "19685"}).respond(
+        json=[{"id": 19685, "name": "Mithril Ingot"}]
+    )
+    listing = await tool_client.call_tool("my_characters", {"section": "list"})
+    assert listing.data["characters"] == ["Rytlock Jr", "Second Char"]
+    inv = await tool_client.call_tool(
+        "my_characters", {"section": "inventory", "name": "Rytlock Jr"}
+    )
+    assert inv.data["entries"] == [
+        {"item_id": 19685, "name": "Mithril Ingot", "count": 3}
+    ]
+
+
+@respx.mock
+async def test_my_characters_unknown_name_suggests(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/characters/Nope/core").respond(status_code=404)
+    respx.get(f"{API}/characters").respond(json=["Rytlock Jr"])
+    result = await tool_client.call_tool(
+        "my_characters", {"section": "overview", "name": "Nope"}
+    )
+    assert result.data["characters"] == ["Rytlock Jr"]
+    assert "no character named" in result.data["error"].lower()
+
+
+async def test_my_characters_sections_requiring_name(tool_client):
+    import pytest as _pytest
+
+    with _pytest.raises(Exception, match="name"):
+        await tool_client.call_tool("my_characters", {"section": "inventory"})
