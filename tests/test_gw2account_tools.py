@@ -379,10 +379,22 @@ async def test_my_progress_wizards_vault(tool_client):
 
 @respx.mock
 async def test_account_data_never_hits_postgres_cache(tool_client, account_deps):
+    # my_storage materials resolves item names via the shared (Postgres)
+    # cache, so this genuinely populates account_deps.cache — unlike
+    # my_account overview, which writes nothing there and would make the
+    # loop below vacuously true.
     respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
-    respx.get(f"{API}/account").respond(json={"id": "g", "name": "P.1", "world": 1})
-    await tool_client.call_tool("my_account", {"section": "overview"})
-    # conftest InMemoryCacheRepo stands in for Postgres: no account namespace ever
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/account/materials").respond(
+        json=[{"id": 19685, "category": 5, "count": 77}]
+    )
+    respx.get(f"{API}/items", params={"ids": "19685"}).respond(
+        json=[{"id": 19685, "name": "Mithril Ingot"}]
+    )
+    await tool_client.call_tool("my_storage", {"section": "materials"})
+    # conftest InMemoryCacheRepo stands in for Postgres: it did get written
+    # (build id, item names — public/static), but never with account data.
+    assert account_deps.cache.store, "expected the shared cache to be non-empty"
     for namespace, _key in account_deps.cache.store:
         assert not namespace.startswith("gw2_account"), "private data in shared cache"
         assert "/account" not in _key, "private data in shared cache"
