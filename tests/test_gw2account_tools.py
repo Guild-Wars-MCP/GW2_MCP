@@ -252,3 +252,67 @@ async def test_my_characters_sections_requiring_name(tool_client):
 
     with _pytest.raises(Exception, match="name"):
         await tool_client.call_tool("my_characters", {"section": "inventory"})
+
+
+@respx.mock
+async def test_my_unlocks_default_counts_only(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/account/skins").respond(json=list(range(1, 3001)))
+    result = await tool_client.call_tool("my_unlocks", {"kind": "skins"})
+    assert result.data == {
+        "kind": "skins",
+        "unlocked_count": 3000,
+        "note": "Pass check_ids to test specific ids; skins does not support list_missing.",
+    }
+
+
+@respx.mock
+async def test_my_unlocks_check_ids_membership(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/account/recipes").respond(json=[7319, 8000])
+    result = await tool_client.call_tool(
+        "my_unlocks", {"kind": "recipes", "check_ids": [7319, 9999]}
+    )
+    assert result.data["results"] == {"7319": True, "9999": False}
+
+
+@respx.mock
+async def test_my_unlocks_string_ids_for_mounts(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/account/mounts/types").respond(json=["raptor", "skyscale"])
+    result = await tool_client.call_tool(
+        "my_unlocks", {"kind": "mounts", "check_ids": ["skyscale", "griffon"]}
+    )
+    assert result.data["results"] == {"skyscale": True, "griffon": False}
+
+
+@respx.mock
+async def test_my_unlocks_list_missing_dyes(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/account/dyes").respond(json=[10])
+    respx.get(f"{API}/colors", params={"ids": "all"}).respond(
+        json=[{"id": 10, "name": "Sky"}, {"id": 11, "name": "Midnight Ice"}]
+    )
+    result = await tool_client.call_tool(
+        "my_unlocks", {"kind": "dyes", "list_missing": True}
+    )
+    assert result.data["missing"] == [{"id": 11, "name": "Midnight Ice"}]
+
+
+@respx.mock
+async def test_my_unlocks_list_missing_unsupported_kind(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    result = await tool_client.call_tool(
+        "my_unlocks", {"kind": "skins", "list_missing": True}
+    )
+    assert "not supported" in result.data["error"]
+
+
+async def test_my_unlocks_too_many_check_ids(tool_client):
+    import pytest as _pytest
+
+    with _pytest.raises(Exception, match="50"):
+        await tool_client.call_tool(
+            "my_unlocks", {"kind": "recipes", "check_ids": list(range(51))}
+        )

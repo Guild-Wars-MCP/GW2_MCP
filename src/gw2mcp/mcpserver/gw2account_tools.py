@@ -69,6 +69,19 @@ REQUIRED_SCOPES: dict[tuple[str, str], list[frozenset[str]]] = {
 }
 
 
+UNLOCK_PATHS = {
+    "recipes": "/account/recipes",
+    "dyes": "/account/dyes",
+    "skins": "/account/skins",
+    "minis": "/account/minis",
+    "outfits": "/account/outfits",
+    "gliders": "/account/gliders",
+    "mounts": "/account/mounts/types",
+    "home_nodes": "/account/home/nodes",
+}
+BOUNDED_KINDS = frozenset({"dyes", "minis", "outfits", "gliders", "mounts", "home_nodes"})
+
+
 def missing_scopes(
     required: list[frozenset[str]], granted: frozenset[str]
 ) -> list[str]:
@@ -358,4 +371,82 @@ def register_gw2account_tools(mcp: FastMCP, holder: DepsHolder) -> None:
                 }
                 for g in gear
             ]
+        }
+
+    @mcp.tool
+    async def my_unlocks(
+        kind: str,
+        name_filter: str | None = None,
+        check_ids: list[int | str] | None = None,
+        list_missing: bool = False,
+    ) -> dict:
+        """The user's unlocks (requires their stored API key). kinds: recipes,
+        dyes, skins, minis, outfits, gliders, mounts, home_nodes.
+
+        Default: unlocked count only. check_ids (max 50): membership test —
+        the way to answer "does the user know recipe X / own skin Y?" (mounts
+        and home_nodes use string ids). list_missing=true: locked entries
+        with names — only for dyes/minis/outfits/gliders/mounts/home_nodes.
+        If the result contains an "action" field, relay it to the user.
+        """
+        if kind not in UNLOCK_PATHS:
+            raise ToolError(f"kind must be one of {sorted(UNLOCK_PATHS)}")
+        if check_ids is not None and len(check_ids) > MAX_IDS:
+            raise ToolError(f"check_ids accepts at most {MAX_IDS} ids")
+        deps = await holder.get()
+        ctx = await _resolve_account(deps, "my_unlocks", kind)
+        if isinstance(ctx, dict):
+            return ctx
+        # Check before fetching unlocked data: an unsupported kind can't
+        # honor list_missing/name_filter regardless of what's unlocked, so
+        # there's no need to hit the (potentially large) /account/<kind>
+        # endpoint just to discard the result.
+        if (list_missing or name_filter) and kind not in BOUNDED_KINDS:
+            return {
+                "kind": kind,
+                "error": (
+                    f"list_missing/name_filter is not supported for {kind} "
+                    "(catalog too large) — use check_ids instead."
+                ),
+            }
+        data, refusal = await _fetch(deps, ctx, UNLOCK_PATHS[kind])
+        if refusal:
+            return refusal
+        unlocked = set(data)
+        if check_ids is not None:
+            return {
+                "kind": kind,
+                "results": {str(i): i in unlocked for i in check_ids},
+            }
+        if list_missing or name_filter:
+            catalog = await deps.gw2.get_catalog(kind)
+
+            def entry(c: dict | str) -> dict:
+                if isinstance(c, str):
+                    return {"id": c, "name": c}
+                return {"id": c["id"], "name": c.get("name", str(c["id"]))}
+
+            rows = [entry(c) for c in catalog]
+            if name_filter:
+                needle = name_filter.strip().lower()
+                rows = [r for r in rows if needle in r["name"].lower()]
+            out: dict = {"kind": kind, "unlocked_count": len(unlocked)}
+            if list_missing:
+                missing = [r for r in rows if r["id"] not in unlocked]
+                out["missing"] = missing[:MAX_ENTRIES]
+                out["truncated"] = len(missing) > MAX_ENTRIES
+            else:
+                owned = [r for r in rows if r["id"] in unlocked]
+                out["unlocked"] = owned[:MAX_ENTRIES]
+                out["truncated"] = len(owned) > MAX_ENTRIES
+            return out
+        supports = (
+            f"{kind} does not support list_missing"
+            if kind not in BOUNDED_KINDS
+            else "pass list_missing=true for locked entries"
+        )
+        return {
+            "kind": kind,
+            "unlocked_count": len(unlocked),
+            "note": f"Pass check_ids to test specific ids; {supports}.",
         }
