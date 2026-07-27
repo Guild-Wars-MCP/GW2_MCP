@@ -5,6 +5,14 @@ conversion, citation telemetry (which wiki pages were actually fetched), and
 the inert v2 seam where per-user account keys would be injected without ever
 entering LLM context (spec §7). Provider-neutral: consumes ToolCall, produces
 ToolResult; the active LLM provider encodes results onto its own wire.
+
+Account identity flows to tools as MCP request metadata
+(gw2mcp.mcpserver.person_context), not a contextvar: a decision spike
+(tests/test_person_context.py) found fastmcp's in-memory transport spawns
+the server session task at Client.__aenter__, before a per-call contextvar
+.set() could take effect, so a contextvar-only design never reached the
+tool handler. The executor instead passes person_id straight through to
+AgentMcpClient.call_tool on every call.
 """
 
 from __future__ import annotations
@@ -45,7 +53,7 @@ class AgentToolExecutor:
 
         start = time.monotonic()
         try:
-            content = await self._client.call_tool(call.name, args)
+            content = await self._client.call_tool(call.name, args, person_id=self._user.person_id)
             is_error = False
         except Exception as exc:
             content = json.dumps({"error": str(exc)})

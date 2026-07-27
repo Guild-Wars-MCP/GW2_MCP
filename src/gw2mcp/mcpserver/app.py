@@ -52,10 +52,14 @@ def build_auth(settings: Settings) -> AuthKitProvider | None:
     )
 
 
-def create_server(deps: ServerDeps | None = None) -> FastMCP:
+def create_server(deps: ServerDeps | None = None, *, trust_caller_identity: bool = False) -> FastMCP:
     settings = deps.settings if deps is not None else get_settings()
     auth = build_auth(settings)
     mcp = FastMCP("gw2mcp", instructions=INSTRUCTIONS, auth=auth)
+    # Task 7's account-tool registration consumes this: True only for the
+    # in-process agent factory (build_client_factory), never HTTP/stdio, so
+    # remote callers cannot spoof gw2mcp_person_id request meta.
+    mcp._gw2mcp_trust_caller_identity = trust_caller_identity
     holder = DepsHolder(deps)
     register_wiki_tools(mcp, holder)
     register_gw2api_tools(mcp, holder)

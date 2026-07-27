@@ -78,30 +78,38 @@ One helper used by every account tool, in priority order:
 1. **OAuth path** (hosted HTTP MCP clients, e.g. Claude):
    `get_access_token()` → WorkOS `sub` → person — the existing
    `account_info` mechanism.
-2. **Trusted in-process path** (Discord bot): a
-   `contextvars.ContextVar[str | None]` holding `person_id`, set by the
-   agent's tool executor. Same-process only, so neither the LLM nor any
-   remote caller can spoof it.
+2. **Trusted in-process path** (Discord bot): the agent's tool executor
+   sends `person_id` as MCP request metadata
+   (`meta={"gw2mcp_person_id": person_id}` on `AgentMcpClient.call_tool`).
+   It is honored **only** by server instances built with
+   `trust_caller_identity=True` — a keyword-only flag `create_server`
+   accepts, set to `True` solely by `build_client_factory`'s in-memory
+   branch. HTTP and stdio entrypoints never set the flag, so a remote
+   caller who sends the same meta key is ignored: spoofing would require
+   controlling the in-process server construction itself, which only this
+   codebase's own agent factory does.
 3. Neither present → the tool returns the existing "hosted server required"
    guidance (matches `account_info` today). The REPL takes this path in v1
    (it has no person identity); HTTP-connected agents without OAuth were
    already unsupported. No regression.
 
-**Contextvar lifecycle contract.** `AgentCore._execute_tools` runs one
-round's tool calls concurrently. The executor must set and reset the var
-*inside each call's task*:
-
-```python
-token = current_person_id.set(self._user.person_id)  # may be None
-try:
-    return await client.call_tool(name, arguments)
-finally:
-    current_person_id.reset(token)
-```
-
-Required tests: parallel calls for one user, exception during a call,
-cancellation (deadline), sequential runs reusing a task context, and
-no-person (`None`) behavior.
+**Why not a contextvar.** An earlier design proposed a
+`contextvars.ContextVar[str | None]` set by the executor around each
+`call_tool`, on the assumption that fastmcp's in-memory transport shares
+the caller's task context with the tool handler. A decision spike
+(`tests/test_person_context.py`) disproved this empirically: fastmcp's
+`Client.__aenter__` spawns the server's session task via
+`asyncio.create_task`, which copies the context at task-creation time —
+the value was already fixed before the executor's later `.set()` inside
+the `async with Client(...)` block, so the tool handler always observed
+`None`. Request metadata does not have that problem: it travels as part
+of each `tools/call` JSON-RPC message and is exposed to the handler
+per-call via fastmcp's own request-scoped `Context` (verified against
+fastmcp 3.4.4: `context.request_context.meta`, reachable via a
+`Context`-annotated tool parameter or
+`fastmcp.server.dependencies.get_context()`; `meta` is an
+`mcp.types.RequestParams.Meta` pydantic model with `extra="allow"`, so
+extra keys like `gw2mcp_person_id` are read with `getattr`, not `.get`).
 
 The key is decrypted only inside the tool call, used for the upstream
 request, and never appears in tool output or LLM context. `person_id` is
@@ -182,14 +190,15 @@ endpoint.
 ## Data flow example
 
 Discord: "what do I need to craft Bolt of Damask?" → gate admits → executor
-sets `person_id` contextvar per call → agent: `search_items("Bolt of
-Damask")` → item ID → `find_recipes_for_item(item_id)` → recipe ID(s) →
-`get_recipe(recipe_id)` → ingredients → `my_unlocks(kind=recipes,
-check_ids=[recipe_id])` → known? → `my_storage(section=materials,
-name_filter=...)` / `my_storage(section=bank, ...)` → agent computes
-have/need for the top-level recipe (deeper sub-recipe expansion is
-best-effort within `max_tool_rounds`) → ephemeral answer. No bot changes
-beyond the executor contextvar.
+attaches `person_id` as request metadata per call → agent:
+`search_items("Bolt of Damask")` → item ID → `find_recipes_for_item(item_id)`
+→ recipe ID(s) → `get_recipe(recipe_id)` → ingredients →
+`my_unlocks(kind=recipes, check_ids=[recipe_id])` → known? →
+`my_storage(section=materials, name_filter=...)` /
+`my_storage(section=bank, ...)` → agent computes have/need for the
+top-level recipe (deeper sub-recipe expansion is best-effort within
+`max_tool_rounds`) → ephemeral answer. No bot changes beyond the
+executor's per-call request metadata.
 
 ## Error handling (fail closed, actionable, never fabricate)
 
@@ -224,9 +233,11 @@ must exclude answers containing account-derived data.
 
 pytest with mocked GW2 HTTP responses, following existing test patterns:
 
-- Identity resolution: OAuth path, contextvar path, neither; two concurrent
-  contextvar identities stay isolated; set/reset lifecycle under parallel
-  calls, exceptions, cancellation, and sequential reuse; REPL/no-person →
+- Identity resolution: OAuth path, trusted-request-meta path, neither; an
+  untrusted server ignores the same meta key sent by the caller
+  (spoof-proof); meta-shape edge cases (absent, empty string, non-str);
+  two concurrent executors for different persons stay isolated; executor
+  error conversion still passes person_id through; REPL/no-person →
   no-identity response.
 - Required-scope registry: one test per (operation, permission-set) row,
   including multi-scope-missing messages and the equipment

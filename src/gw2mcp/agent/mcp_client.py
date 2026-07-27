@@ -8,6 +8,7 @@ from typing import Any, Callable
 from fastmcp import Client, FastMCP
 
 from gw2mcp.common.settings import Settings
+from gw2mcp.mcpserver.person_context import TRUSTED_PERSON_META_KEY
 
 
 class AgentMcpClient:
@@ -45,13 +46,19 @@ class AgentMcpClient:
             for t in tools
         ]
 
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], person_id: str | None = None
+    ) -> str:
         """Execute a tool and return its result as a string for a tool_result block.
 
         Raises on tool errors (fastmcp raises ToolError when isError is set) —
-        the executor converts that into an is_error tool_result.
+        the executor converts that into an is_error tool_result. person_id, if
+        given, rides along as MCP request metadata (never a tool argument, so
+        it never enters LLM context); only servers built with
+        trust_caller_identity=True honor it (see person_context.py).
         """
-        result = await self._client.call_tool(name, arguments)
+        meta = {TRUSTED_PERSON_META_KEY: person_id} if person_id is not None else None
+        result = await self._client.call_tool(name, arguments, meta=meta)
         data = getattr(result, "data", None)
         if data is not None:
             return data if isinstance(data, str) else json.dumps(data, default=str)
@@ -67,5 +74,5 @@ def build_client_factory(settings: Settings) -> Callable[[], AgentMcpClient]:
         return lambda: AgentMcpClient.from_http(url)
     from gw2mcp.mcpserver.app import create_server
 
-    server = create_server()
+    server = create_server(trust_caller_identity=True)
     return lambda: AgentMcpClient.from_inmemory(server)
