@@ -20,7 +20,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from gw2mcp.auth import persons
-from gw2mcp.auth.crypto import encrypt_gw2_key
+from gw2mcp.auth.crypto import decrypt_gw2_key, encrypt_gw2_key
 from gw2mcp.auth.linktoken import sign_token, verify_token
 from gw2mcp.auth.workos_link import (
     ExchangeError,
@@ -301,6 +301,7 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
             person = await persons.get_or_create_by_workos_id(pool, sess["workos_id"])
             if str(form.get("action", "save")) == "clear":
                 await persons.set_gw2_key(pool, person.person_id, None)
+                deps.gw2account.invalidate_person(person.person_id)
                 return _flash_redirect(s, "Stored key cleared.")
             key = str(form.get("key", "")).strip()
             if not key:
@@ -316,6 +317,7 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
                 )
             ciphertext = encrypt_gw2_key(s.gw2_key_encryption_key, key)
             await persons.set_gw2_key(pool, person.person_id, ciphertext)
+            deps.gw2account.invalidate_person(person.person_id)
             perms = sorted(GW2_PERMISSIONS.intersection(info.get("permissions", [])))
             name = str(info.get("name", ""))
             return _flash_redirect(
@@ -361,6 +363,20 @@ def register_account_tool(mcp, holder: DepsHolder) -> None:
             person = await persons.get_or_create_by_workos_id(pool, sub)
             key_stored = await persons.has_gw2_key(pool, person.person_id)
             discord_linked = await persons.has_discord_link(pool, person.person_id)
+            permissions: list[str] | None = None
+            if key_stored:
+                ciphertext = await persons.get_gw2_key(pool, person.person_id)
+                plain = (
+                    decrypt_gw2_key(s.gw2_key_encryption_key, ciphertext)
+                    if ciphertext
+                    else None
+                )
+                if plain:
+                    try:
+                        info = await deps.gw2account.tokeninfo(person.person_id, plain)
+                        permissions = sorted(info.get("permissions", []))
+                    except Exception:
+                        permissions = None  # reported as unknown, not fatal
         except Exception:
             logger.exception("account_info failed; failing closed")
             raise ToolError(
@@ -375,6 +391,7 @@ def register_account_tool(mcp, holder: DepsHolder) -> None:
         return {
             "url": url,
             "gw2_key_stored": key_stored,
+            "gw2_key_permissions": permissions,
             "discord_linked": discord_linked,
             "tier": person.tier,
             "note": note,

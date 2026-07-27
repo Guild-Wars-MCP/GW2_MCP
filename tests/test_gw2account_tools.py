@@ -375,3 +375,14 @@ async def test_my_progress_wizards_vault(tool_client):
     result = await tool_client.call_tool("my_progress", {"kind": "wizards_vault"})
     assert result.data["daily"]["meta_progress_current"] == 2
     assert result.data["weekly"]["meta_progress_complete"] == 8
+
+
+@respx.mock
+async def test_account_data_never_hits_postgres_cache(tool_client, account_deps):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/account").respond(json={"id": "g", "name": "P.1", "world": 1})
+    await tool_client.call_tool("my_account", {"section": "overview"})
+    # conftest InMemoryCacheRepo stands in for Postgres: no account namespace ever
+    for namespace, _key in account_deps.cache.store:
+        assert not namespace.startswith("gw2_account"), "private data in shared cache"
+        assert "/account" not in _key, "private data in shared cache"

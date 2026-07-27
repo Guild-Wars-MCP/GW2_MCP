@@ -13,6 +13,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from httpx import ASGITransport
 
+from gw2mcp.auth.crypto import encrypt_gw2_key
 from gw2mcp.auth.linktoken import sign_token
 from gw2mcp.mcpserver import account_routes
 from gw2mcp.mcpserver.account_routes import account_configured
@@ -55,6 +56,8 @@ class FakePersonsPool:
                 "person_id": "00000000-0000-0000-0000-000000000001",
                 "tier": "linked",
             }
+        if "gw2_api_key_ciphertext as ciphertext" in query:
+            return {"ciphertext": self.keys.get("k")}
         if "gw2_api_key_ciphertext is not null" in query:
             return {"has_key": bool(self.keys.get("k"))}
         if "from identities" in query:
@@ -367,3 +370,23 @@ async def test_account_info_db_failure_fails_closed(
     message = str(excinfo.value)
     assert "temporarily unavailable" in message
     assert "db down" not in message
+
+
+@respx.mock
+async def test_account_info_reports_permissions(
+    server_deps, account_settings, monkeypatch
+):
+    pool = FakePersonsPool()
+    pool.keys["k"] = encrypt_gw2_key(account_settings.gw2_key_encryption_key, "REAL-KEY")
+    server_deps.settings = account_settings
+    server_deps.pool = pool
+    monkeypatch.setattr(account_routes, "get_access_token", lambda: FakeAccessToken())
+    mcp = create_server(server_deps)
+    respx.get("https://api.guildwars2.com/v2/tokeninfo").respond(
+        json={"id": "x", "name": "k", "permissions": ["account", "wallet"]}
+    )
+    async with Client(mcp) as c:
+        result = await c.call_tool("account_info", {})
+    data = result.data
+    assert data["gw2_key_stored"] is True
+    assert data["gw2_key_permissions"] == ["account", "wallet"]

@@ -31,8 +31,10 @@ INSTRUCTIONS = (
     "event / world boss schedules) and the official game API (items, skills, "
     "live trading-post prices, daily fractals, waypoint/POI chat codes via "
     "search_waypoints). Cite wiki page URLs when using wiki content."
-    " Users can store a GW2 API key for future account-aware features via the "
-    "/account web page — call account_info for the URL and current status; never "
+    " Users can store a GW2 API key via the /account web page to unlock "
+    "account-aware tools (my_account, my_storage, my_characters, my_unlocks, "
+    "my_progress) — answers from those tools are personal to the asking user. "
+    "Call account_info for the URL, key status, and granted permissions; never "
     "ask users to paste API keys into the chat."
 )
 
