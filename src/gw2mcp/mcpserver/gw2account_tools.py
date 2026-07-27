@@ -1,0 +1,201 @@
+"""Grouped MCP tools over the authenticated GW2 API (per-user keys).
+
+Identity comes from the OAuth access token (hosted HTTP clients) or the
+in-process trusted request-meta path (Discord bot, gw2mcp_person_id honored
+only when the server was built with trust_caller_identity=True); never from
+the LLM. Auth/key/permission failures return structured dicts the agent can
+relay; upstream availability failures raise ToolError (spec: error
+handling)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_access_token, get_context
+
+from gw2mcp.auth import persons
+from gw2mcp.auth.crypto import decrypt_gw2_key
+from gw2mcp.common.settings import Settings
+from gw2mcp.mcpserver.deps import DepsHolder
+from gw2mcp.mcpserver.gw2account_client import (
+    Gw2AccountAuthError,
+    Gw2AccountError,
+    Gw2AccountNotFound,
+    Gw2AccountPermissionError,
+    Gw2AccountRateLimited,
+)
+from gw2mcp.mcpserver.person_context import person_id_from_meta
+
+MAX_ENTRIES = 100
+MAX_IDS = 50
+MAX_RESOLUTION_REQUESTS = 7  # + the 1 account call = 8 upstream max (spec)
+
+_ACC = frozenset({"account"})
+
+REQUIRED_SCOPES: dict[tuple[str, str], list[frozenset[str]]] = {
+    ("my_account", "overview"): [_ACC],
+    ("my_account", "wallet"): [_ACC | {"wallet"}],
+    ("my_storage", "bank"): [_ACC | {"inventories"}],
+    ("my_storage", "materials"): [_ACC | {"inventories"}],
+    ("my_storage", "shared"): [_ACC | {"inventories"}],
+    ("my_characters", "list"): [_ACC | {"characters"}],
+    ("my_characters", "overview"): [_ACC | {"characters"}],
+    ("my_characters", "crafting"): [_ACC | {"characters"}],
+    ("my_characters", "inventory"): [_ACC | {"characters", "inventories"}],
+    ("my_characters", "equipment"): [
+        _ACC | {"characters", "inventories"},
+        _ACC | {"characters", "builds"},
+    ],
+    ("my_unlocks", "recipes"): [_ACC | {"unlocks"}],
+    ("my_unlocks", "dyes"): [_ACC | {"unlocks"}],
+    ("my_unlocks", "skins"): [_ACC | {"unlocks"}],
+    ("my_unlocks", "minis"): [_ACC | {"unlocks"}],
+    ("my_unlocks", "outfits"): [_ACC | {"unlocks"}],
+    ("my_unlocks", "gliders"): [_ACC | {"unlocks"}],
+    ("my_unlocks", "mounts"): [_ACC | {"unlocks"}],
+    ("my_unlocks", "home_nodes"): [_ACC | {"progression", "unlocks"}],
+    ("my_progress", "achievements"): [_ACC | {"progression"}],
+    ("my_progress", "masteries"): [_ACC | {"progression"}],
+    ("my_progress", "raids"): [_ACC | {"progression"}],
+    ("my_progress", "dungeons"): [_ACC | {"progression"}],
+    ("my_progress", "worldbosses"): [_ACC | {"progression"}],
+    ("my_progress", "mapchests"): [_ACC | {"progression"}],
+    ("my_progress", "wizards_vault"): [_ACC | {"progression"}],
+}
+
+
+def missing_scopes(
+    required: list[frozenset[str]], granted: frozenset[str]
+) -> list[str]:
+    """[] when any alternative is satisfied; else the smallest gap."""
+    if any(req <= granted for req in required):
+        return []
+    best = min(required, key=lambda req: len(req - granted))
+    return sorted(best - granted)
+
+
+@dataclass
+class AccountCtx:
+    person_id: str
+    key: str
+    permissions: frozenset[str] | None  # None: tokeninfo unavailable, precheck skipped
+
+
+def _account_action(settings: Settings, msg: str) -> str:
+    base = settings.public_base_url.rstrip("/") if settings.public_base_url else ""
+    url = f"{base}/account" if base else "the /account page (or Discord /setkey)"
+    return f"{msg} at {url}. Never ask the user to paste the key into chat."
+
+
+_NO_IDENTITY = {
+    "account_access": False,
+    "note": (
+        "No user identity available on this connection — account features "
+        "need the hosted (OAuth) server or the Discord bot."
+    ),
+}
+
+
+async def _person_id(deps) -> str | None:
+    token = get_access_token()
+    if token is not None:
+        sub = (token.claims or {}).get("sub")
+        if not sub or deps.pool is None:
+            return None
+        person = await persons.get_or_create_by_workos_id(deps.pool, sub)
+        return person.person_id
+    # Trusted in-process path (Task 6 fallback): person_id rides as MCP
+    # request metadata, honored only when this server instance was built
+    # with trust_caller_identity=True (build_client_factory's in-memory
+    # branch only — never HTTP/stdio). get_context() raises RuntimeError
+    # when there is no active MCP request (e.g. unit tests calling
+    # _resolve_account directly) — that's not an OAuth-vs-trusted-path
+    # ambiguity, just "no identity available," so fall through to None.
+    try:
+        ctx = get_context()
+    except RuntimeError:
+        return None
+    meta = ctx.request_context.meta if ctx.request_context else None
+    trusted = bool(getattr(ctx.fastmcp, "_gw2mcp_trust_caller_identity", False))
+    return person_id_from_meta(meta, trusted)
+
+
+async def _resolve_account(deps, tool: str, section: str) -> AccountCtx | dict:
+    person_id = await _person_id(deps)
+    if person_id is None or deps.pool is None:
+        return dict(_NO_IDENTITY)
+    ciphertext = await persons.get_gw2_key(deps.pool, person_id)
+    key = (
+        decrypt_gw2_key(deps.settings.gw2_key_encryption_key, ciphertext)
+        if ciphertext
+        else None
+    )
+    if key is None:
+        return {
+            "gw2_key_stored": False,
+            "action": _account_action(
+                deps.settings, "Ask the user to store a GW2 API key"
+            ),
+        }
+    try:
+        info = await deps.gw2account.tokeninfo(person_id, key)
+        granted: frozenset[str] | None = frozenset(info.get("permissions", []))
+    except Gw2AccountAuthError:
+        return {
+            "gw2_key_invalid": True,
+            "action": _account_action(
+                deps.settings, "The stored GW2 API key was rejected — save a fresh key"
+            ),
+        }
+    except Gw2AccountError:
+        granted = None  # precheck skipped; the 403 fallback in _fetch covers us
+    if granted is not None:
+        missing = missing_scopes(REQUIRED_SCOPES[(tool, section)], granted)
+        if missing:
+            return {
+                "missing_permissions": missing,
+                "action": _account_action(
+                    deps.settings,
+                    "The stored key lacks permission(s) "
+                    f"{', '.join(missing)} — save a key with them enabled",
+                ),
+            }
+    return AccountCtx(person_id=person_id, key=key, permissions=granted)
+
+
+async def _fetch(deps, ctx: AccountCtx, path: str, **params: Any):
+    """Authenticated GET returning (data, refusal_dict). Gw2AccountNotFound
+    propagates (my_characters turns it into a name-suggestion result)."""
+    try:
+        return await deps.gw2account.get(ctx.person_id, ctx.key, path, **params), None
+    except Gw2AccountAuthError:
+        return None, {
+            "gw2_key_invalid": True,
+            "action": _account_action(
+                deps.settings, "The stored GW2 API key was rejected — save a fresh key"
+            ),
+        }
+    except Gw2AccountPermissionError as exc:
+        deps.gw2account.invalidate_tokeninfo(ctx.person_id)
+        return None, {
+            "missing_permissions": None,
+            "detail": exc.text or "the key lacks a required permission",
+            "action": _account_action(
+                deps.settings, "Save a key with the required permissions enabled"
+            ),
+        }
+    except Gw2AccountNotFound:
+        raise
+    except Gw2AccountRateLimited as exc:
+        raise ToolError(
+            f"GW2 API rate limit — try again in {int(exc.retry_after_s)} seconds."
+        ) from exc
+    except Gw2AccountError as exc:
+        raise ToolError(f"GW2 API unavailable — {exc}") from exc
+
+
+def register_gw2account_tools(mcp: FastMCP, holder: DepsHolder) -> None:
+    """Account tools land in Tasks 8-12; each task appends one @mcp.tool here."""
