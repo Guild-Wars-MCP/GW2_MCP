@@ -27,6 +27,10 @@ class Gw2ApiError(Exception):
     """Honest, model-readable GW2 API failure."""
 
 
+class Gw2ApiNotFound(Gw2ApiError):
+    """404: the requested ids/path don't exist (distinct from outages)."""
+
+
 class Gw2ApiClient:
     def __init__(
         self,
@@ -48,7 +52,7 @@ class Gw2ApiClient:
         except httpx.HTTPError as exc:
             raise Gw2ApiError(f"GW2 API unreachable: {exc}") from exc
         if resp.status_code == 404:
-            raise Gw2ApiError(f"GW2 API: not found: {path}")
+            raise Gw2ApiNotFound(f"GW2 API: not found: {path}")
         if resp.status_code != 200:
             raise Gw2ApiError(f"GW2 API error {resp.status_code} on {path}")
         return resp.json()
@@ -175,7 +179,7 @@ class Gw2ApiClient:
             chunk = misses[i : i + 200]
             try:
                 fetched = await self._get(path, ids=",".join(map(str, chunk)))
-            except Gw2ApiError:
+            except Gw2ApiNotFound:
                 # all-unknown chunks 404; skip rather than fail the whole lookup
                 requests_used += 1
                 continue

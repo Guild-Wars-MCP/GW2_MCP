@@ -139,3 +139,30 @@ async def test_get_catalog_and_currencies_cached_by_build(gw2_client):
     assert (await gw2_client.get_currencies())[1]["name"] == "Coin"
     # cached: served again without hitting the route
     assert (await gw2_client.get_catalog("dyes"))[0]["name"] == "Sky"
+
+
+@respx.mock
+async def test_get_items_bulk_404_chunk_skipped(gw2_client):
+    """404 on a chunk is skipped; returns partial results without raising."""
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    # First 200 items succeed
+    ids_str = ",".join(map(str, range(1, 201)))
+    respx.get(f"{API}/items", params={"ids": ids_str}).respond(
+        json=[{"id": i, "name": f"Item {i}"} for i in range(1, 201)]
+    )
+    # Second chunk (unknown item) returns 404
+    respx.get(f"{API}/items", params={"ids": "9999"}).respond(status_code=404)
+    items, exhausted = await gw2_client.get_items_bulk(list(range(1, 201)) + [9999])
+    assert len(items) == 200
+    assert items[1]["name"] == "Item 1"
+    assert 9999 not in items
+    assert exhausted is False
+
+
+@respx.mock
+async def test_get_items_bulk_503_propagates(gw2_client):
+    """503 (real outage) on a chunk propagates as Gw2ApiError."""
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/items", params={"ids": "1"}).respond(status_code=503)
+    with pytest.raises(Gw2ApiError, match="503"):
+        await gw2_client.get_items_bulk([1])
