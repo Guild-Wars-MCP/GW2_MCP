@@ -126,6 +126,19 @@ Fill in the corresponding `.env` variables:
 Generate `LINK_SIGNING_KEY` and `GW2_KEY_ENCRYPTION_KEY` as random cryptographic
 values (see comments in `.env.example`).
 
+### Smoke-testing account tools
+
+The REPL has no person identity, so account tools answer with setup
+guidance there — that itself is the no-identity smoke test. Real-data
+smoke tests (do NOT commit keys):
+
+1. Discord path: `/setkey` with a real API key (all permissions), then
+   `/ask what's in my material storage?` — expect real counts, ephemeral.
+2. Hosted OAuth path: connect Claude to the hosted server, store a key at
+   /account, then ask the same question.
+3. Ask with a key lacking `inventories` — expect a message naming the
+   missing permission, not an error.
+
 ## Discord bot
 
 The Discord adapter (spec §6.5–6.6) runs the same agent core behind two slash
