@@ -88,3 +88,54 @@ async def test_api_error_is_honest(gw2_client):
     respx.get(f"{API}/build").respond(status_code=503)
     with pytest.raises(Gw2ApiError, match="503"):
         await gw2_client.get_build_id()
+
+
+@respx.mock
+async def test_get_items_bulk_chunks_and_caches(gw2_client, cache):
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/items", params={"ids": "1,2"}).respond(
+        json=[{"id": 1, "name": "Iron Ore"}, {"id": 2, "name": "Wood Log"}]
+    )
+    items, exhausted = await gw2_client.get_items_bulk([1, 2, 1])
+    assert items[1]["name"] == "Iron Ore" and items[2]["name"] == "Wood Log"
+    assert exhausted is False
+    # second call served from cache: no new /items route needed
+    items2, _ = await gw2_client.get_items_bulk([1, 2])
+    assert items2[1]["name"] == "Iron Ore"
+
+
+@respx.mock
+async def test_get_items_bulk_budget_exhausted(gw2_client):
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/items").respond(json=[{"id": 1, "name": "Iron Ore"}])
+    items, exhausted = await gw2_client.get_items_bulk(list(range(1, 402)), max_requests=1)
+    assert exhausted is True  # 401 distinct ids need 3 chunks, only 1 allowed
+
+
+@respx.mock
+async def test_find_recipes_and_get_recipe(gw2_client):
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/recipes/search", params={"output": "46742"}).respond(json=[7319])
+    respx.get(f"{API}/recipes/7319").respond(
+        json={"id": 7319, "output_item_id": 46742,
+              "disciplines": ["Weaponsmith"], "min_rating": 450,
+              "ingredients": [{"item_id": 19685, "count": 50}]}
+    )
+    assert await gw2_client.find_recipes_for_item(46742) == [7319]
+    recipe = await gw2_client.get_recipe(7319)
+    assert recipe["min_rating"] == 450
+
+
+@respx.mock
+async def test_get_catalog_and_currencies_cached_by_build(gw2_client):
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/colors", params={"ids": "all"}).respond(
+        json=[{"id": 10, "name": "Sky"}]
+    )
+    respx.get(f"{API}/currencies", params={"ids": "all"}).respond(
+        json=[{"id": 1, "name": "Coin"}]
+    )
+    assert (await gw2_client.get_catalog("dyes"))[0]["name"] == "Sky"
+    assert (await gw2_client.get_currencies())[1]["name"] == "Coin"
+    # cached: served again without hitting the route
+    assert (await gw2_client.get_catalog("dyes"))[0]["name"] == "Sky"

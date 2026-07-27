@@ -13,6 +13,15 @@ from gw2mcp.mcpserver.poi_index import PoiIndexRepo
 
 _DAILY_FRACTALS_CATEGORY = 88  # /v2/achievements/categories id for "Daily Fractals"
 
+CATALOG_PATHS = {
+    "dyes": "/colors",
+    "minis": "/minis",
+    "outfits": "/outfits",
+    "gliders": "/gliders",
+    "mounts": "/mounts/types",
+    "home_nodes": "/home/nodes",
+}
+
 
 class Gw2ApiError(Exception):
     """Honest, model-readable GW2 API failure."""
@@ -143,3 +152,85 @@ class Gw2ApiClient:
         return await cached_call(
             self._cache, "gw2_meta", "daily_fractals", self._settings.gw2_daily_ttl_s, compute
         )
+
+    async def _get_bulk_static(
+        self, path: str, ids: list[int], max_requests: int
+    ) -> tuple[dict[int, dict], bool]:
+        """Resolve many ids: per-id static cache first, then chunked bulk
+        fetches of the misses (200/request). Returns (id -> entity,
+        budget_exhausted)."""
+        build = await self.get_build_id()
+        out: dict[int, dict] = {}
+        misses: list[int] = []
+        for eid in dict.fromkeys(ids):
+            cached = await self._cache.get("gw2_static", f"{path}:{eid}:b{build}")
+            if cached is not None:
+                out[eid] = cached
+            else:
+                misses.append(eid)
+        requests_used = 0
+        for i in range(0, len(misses), 200):
+            if requests_used >= max_requests:
+                return out, True
+            chunk = misses[i : i + 200]
+            try:
+                fetched = await self._get(path, ids=",".join(map(str, chunk)))
+            except Gw2ApiError:
+                # all-unknown chunks 404; skip rather than fail the whole lookup
+                requests_used += 1
+                continue
+            requests_used += 1
+            for entity in fetched:
+                out[entity["id"]] = entity
+                await self._cache.set(
+                    "gw2_static",
+                    f"{path}:{entity['id']}:b{build}",
+                    entity,
+                    self._settings.gw2_static_ttl_s,
+                )
+        return out, False
+
+    async def get_items_bulk(
+        self, item_ids: list[int], max_requests: int = 7
+    ) -> tuple[dict[int, dict], bool]:
+        return await self._get_bulk_static("/items", item_ids, max_requests)
+
+    async def get_achievements_bulk(
+        self, ids: list[int], max_requests: int = 7
+    ) -> tuple[dict[int, dict], bool]:
+        return await self._get_bulk_static("/achievements", ids, max_requests)
+
+    async def find_recipes_for_item(self, item_id: int) -> list[int]:
+        build = await self.get_build_id()
+        return await cached_call(
+            self._cache,
+            "gw2_static",
+            f"/recipes/search:{item_id}:b{build}",
+            self._settings.gw2_static_ttl_s,
+            lambda: self._get("/recipes/search", output=item_id),
+        )
+
+    async def get_recipe(self, recipe_id: int) -> dict:
+        return await self._get_static("/recipes", recipe_id)
+
+    async def get_catalog(self, kind: str) -> list[dict]:
+        path = CATALOG_PATHS[kind]
+        build = await self.get_build_id()
+        return await cached_call(
+            self._cache,
+            "gw2_catalog",
+            f"{kind}:b{build}",
+            self._settings.gw2_static_ttl_s,
+            lambda: self._get(path, ids="all"),
+        )
+
+    async def get_currencies(self) -> dict[int, dict]:
+        build = await self.get_build_id()
+        rows = await cached_call(
+            self._cache,
+            "gw2_catalog",
+            f"currencies:b{build}",
+            self._settings.gw2_static_ttl_s,
+            lambda: self._get("/currencies", ids="all"),
+        )
+        return {c["id"]: c for c in rows}
