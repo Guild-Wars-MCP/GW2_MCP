@@ -245,9 +245,15 @@ UNLINK_DONE = (
     "or delete them on the /account page. Use /link any time to re-link."
 )
 UNLINK_NOT_LINKED = "Nothing to unlink — this Discord account isn't linked."
-SETKEY_NOT_LINKED = "You need to /link your account before storing a GW2 API key."
-SETKEY_SAVED = "GW2 API key saved (encrypted). Use /setkey with an empty value to remove it."
-SETKEY_CLEARED = "Stored GW2 API key removed."
+
+
+def setkey_retired_message(account_url: str) -> str:
+    return (
+        "GW2 API key storage has moved to the browser: "
+        f"{account_url} — keys are validated with the GW2 API and encrypted at "
+        "rest there, and Discord never processes them. A previously stored key "
+        "keeps working; manage or remove it on that page."
+    )
 
 
 def link_message(url: str) -> str:

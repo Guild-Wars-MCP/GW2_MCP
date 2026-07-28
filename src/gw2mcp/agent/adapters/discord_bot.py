@@ -31,9 +31,6 @@ from gw2mcp.agent.adapters.discord_render import (
     ERROR_TEXT,
     LINK_NOT_CONFIGURED,
     LINK_UNAVAILABLE,
-    SETKEY_CLEARED,
-    SETKEY_NOT_LINKED,
-    SETKEY_SAVED,
     UNLINK_DONE,
     UNLINK_NOT_LINKED,
     WHOAMI_UNLINKED,
@@ -41,6 +38,7 @@ from gw2mcp.agent.adapters.discord_render import (
     link_message,
     render_answer_chunks,
     render_progress,
+    setkey_retired_message,
     whoami_message,
 )
 from gw2mcp.agent.core import AgentCore
@@ -48,7 +46,6 @@ from gw2mcp.agent.gating import AdmissionGate, Verdict
 from gw2mcp.agent.mcp_client import AgentMcpClient, build_client_factory
 from gw2mcp.agent.types import UserContext
 from gw2mcp.auth import persons
-from gw2mcp.auth.crypto import encrypt_gw2_key
 from gw2mcp.auth.linktoken import sign_token
 from gw2mcp.auth.workos_link import link_configured
 from gw2mcp.common import retention
@@ -97,10 +94,7 @@ class BotDeps:
     pool: LazyPool
     agent: AgentCore
     settings: Settings
-    # Same factory passed to AgentCore. In the in-memory branch it carries an
-    # `inmemory_server` attribute (see mcp_client.build_client_factory) that
-    # /setkey uses to invalidate that person's cached account data in this
-    # process; the HTTP branch has none, and the invalidation call is a no-op.
+    # Same factory passed to AgentCore.
     client_factory: Callable[[], AgentMcpClient]
     # One lock per user id, created on demand: serializes a single user's own
     # concurrent /ask calls purely for UX (one answer, and one set of
@@ -209,36 +203,16 @@ async def handle_whoami(interaction, deps: BotDeps) -> None:
     await interaction.response.send_message(whoami_message(person.tier, has_key), ephemeral=True)
 
 
-async def _invalidate_inprocess_account_cache(deps: BotDeps, person_id: str) -> None:
-    """Mirrors account_routes.py's hosted /account/key handler: same-process
-    key change must not leave stale account/tokeninfo cache entries behind
-    (spec: caching and retention). No-op over the HTTP client-factory branch,
-    which has no in-memory server to reach."""
-    server = getattr(deps.client_factory, "inmemory_server", None)
-    if server is not None:
-        mcp_deps = await server._gw2mcp_deps_holder.get()
-        mcp_deps.gw2account.invalidate_person(person_id)
-
-
-async def handle_setkey_submit(interaction, key_text: str, deps: BotDeps) -> None:
-    pool = await deps.pool.get()
-    if pool is None:
-        await interaction.response.send_message(LINK_UNAVAILABLE, ephemeral=True)
+async def handle_setkey(interaction, deps: BotDeps) -> None:
+    """/setkey is retired: it only points at the /account page now. Discord
+    never sees or processes the key — /account validates it against the GW2
+    API and encrypts it at rest (see account_routes.py)."""
+    s = deps.settings
+    if not s.public_base_url:
+        await interaction.response.send_message(LINK_NOT_CONFIGURED, ephemeral=True)
         return
-    person = await persons.resolve_discord(pool, str(interaction.user.id))
-    if person is None:
-        await interaction.response.send_message(SETKEY_NOT_LINKED, ephemeral=True)
-        return
-    key_text = key_text.strip()
-    if not key_text:
-        await persons.set_gw2_key(pool, person.person_id, None)
-        await _invalidate_inprocess_account_cache(deps, person.person_id)
-        await interaction.response.send_message(SETKEY_CLEARED, ephemeral=True)
-        return
-    ciphertext = encrypt_gw2_key(deps.settings.gw2_key_encryption_key, key_text)
-    await persons.set_gw2_key(pool, person.person_id, ciphertext)
-    await _invalidate_inprocess_account_cache(deps, person.person_id)
-    await interaction.response.send_message(SETKEY_SAVED, ephemeral=True)
+    url = f"{s.public_base_url.rstrip('/')}/account"
+    await interaction.response.send_message(setkey_retired_message(url), ephemeral=True)
 
 
 class GW2CommandTree(app_commands.CommandTree):
@@ -299,36 +273,11 @@ class GW2Bot(discord.Client):
         async def whoami(interaction: discord.Interaction) -> None:
             await handle_whoami(interaction, self._deps)
 
-        @self.tree.command(name="setkey", description="Store your GW2 API key (encrypted)")
+        @self.tree.command(
+            name="setkey", description="Manage your GW2 API key (opens /account info)"
+        )
         async def setkey(interaction: discord.Interaction) -> None:
-            deps = self._deps
-            if not deps.settings.gw2_key_encryption_key:
-                await interaction.response.send_message(LINK_NOT_CONFIGURED, ephemeral=True)
-                return
-
-            class SetKeyModal(discord.ui.Modal, title="Store GW2 API key"):
-                key = discord.ui.TextInput(
-                    label="GW2 API key (leave empty to clear)",
-                    required=False,
-                    style=discord.TextStyle.short,
-                )
-
-                async def on_submit(modal_self, modal_interaction: discord.Interaction) -> None:
-                    await handle_setkey_submit(modal_interaction, str(modal_self.key.value), deps)
-
-                async def on_error(
-                    modal_self, modal_interaction: discord.Interaction, error: Exception
-                ) -> None:
-                    logger.exception("setkey modal failed", exc_info=error)
-                    try:
-                        if modal_interaction.response.is_done():
-                            await modal_interaction.followup.send(ERROR_TEXT, ephemeral=True)
-                        else:
-                            await modal_interaction.response.send_message(ERROR_TEXT, ephemeral=True)
-                    except discord.HTTPException:
-                        logger.warning("failed to deliver setkey error message")
-
-            await interaction.response.send_modal(SetKeyModal())
+            await handle_setkey(interaction, self._deps)
 
     async def setup_hook(self) -> None:
         await self._deps.pool.get()  # best-effort warm; failure just logs and retries later

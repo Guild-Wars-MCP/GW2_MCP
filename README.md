@@ -72,8 +72,7 @@ server via MCP_SERVER_URL is not supported (it sends no bearer token).
 
 #### Discord `/link` flow
 
-Users can link their Discord account to a WorkOS identity (for higher rate limits) and
-optionally store an encrypted GW2 API key through Discord slash commands:
+Users can link their Discord account to a WorkOS identity (for higher rate limits):
 
 1. `/link` opens a temporary login URL to your AuthKit application.
 2. User completes sign-up or login at the AuthKit domain.
@@ -81,7 +80,9 @@ optionally store an encrypted GW2 API key through Discord slash commands:
    (which the server exchanges with WorkOS).
 4. The bot stores the linked identity (person and tier); future `/gw2` calls run
    at the linked tier with higher rate limits.
-5. Optionally, `/setkey` opens a modal to securely store an encrypted GW2 API key.
+5. Manage your GW2 API key from the /account page (link via `/setkey` or
+   `account_info`): keys are validated against the GW2 API before storing and
+   encrypted at rest; Discord never processes them.
 6. `/whoami` shows the current link status; `/unlink` disconnects Discord only —
    your account, stored GW2 API key, and history remain (delete them any time
    from the /account page).
@@ -95,9 +96,11 @@ GW2 API before storing and encrypted at rest; the key never appears in the
 agent conversation. The `account_info` MCP tool returns this URL plus
 non-secret status (key stored, tier, Discord linked).
 
-The key is stored on the person, not the surface: set it via Discord
-`/setkey` or via `/account` and it is available to both — provided you sign
-into the same WorkOS account in both places. `/link` now asks for an explicit
+The key is stored on the person, not the surface: `/account` is the only
+place to set, replace, or clear it, and the same key is available to both
+Discord and MCP clients — provided you sign into the same WorkOS account in
+both places. Discord's `/setkey` command is a pointer to `/account`, not an
+input path; it never sees the key. `/link` now asks for an explicit
 confirmation in the browser before attaching a Discord account.
 
 New env var: `ACCOUNT_SESSION_TTL_S` (optional, default 1800) — browser
@@ -134,8 +137,9 @@ The REPL has no person identity, so account tools answer with setup
 guidance there — that itself is the no-identity smoke test. Real-data
 smoke tests (do NOT commit keys):
 
-1. Discord path: `/setkey` with a real API key (all permissions), then
-   `/ask what's in my material storage?` — expect real counts, ephemeral.
+1. Discord path: `/link`, then store a real API key (all permissions) at
+   `/account`, then `/ask what's in my material storage?` in Discord — expect
+   real counts, ephemeral.
 2. Hosted OAuth path: connect Claude to the hosted server, store a key at
    /account, then ask the same question.
 3. Ask with a key lacking `inventories` — expect a message naming the
