@@ -43,14 +43,23 @@ Until that `alter role` runs, `DATABASE_URL` pointed at `gw2mcp_app` will
 fail to authenticate — there is no default password and none is set by the
 migration.
 
-**Forthcoming (Task 16 of the security-hardening plan):** a startup guard is
-planned for `create_pool`/`LazyPool` (`src/gw2mcp/common/db.py`) that will
-refuse to start when `APP_ENV=production` and the connected role is
-superuser, bypasses RLS, or can create roles — i.e. it will refuse a
-privileged connection (such as `postgres`) at runtime in production. That
-guard does not exist in the code as of this writing; this section describes
-the intended behavior so operators can plan for it, not a control that is
-enforced today.
+**Enforced by a startup guard** in `create_pool`/`LazyPool`
+(`src/gw2mcp/common/db.py`): setting `APP_ENV=production` makes both refuse to
+hand back a usable pool if the connected role is superuser, bypasses RLS, or
+can create roles (`rolsuper or rolbypassrls or rolcreaterole`, checked against
+`pg_roles` for `current_user`) — i.e. it refuses a privileged connection (such
+as `postgres`) at runtime in production. `create_pool` only runs that check
+when `forbid_privileged=True`; the three call sites
+(`mcpserver/deps.py`, `agent/core.py`, `agent/adapters/discord_bot.py`) all
+pass `forbid_privileged=(settings.app_env == "production")`, so the check is a
+no-op in the `dev` default and active whenever `APP_ENV=production` is set.
+On detection, `create_pool` closes the pool it just opened and raises
+`RuntimeError` naming `gw2mcp_app` and this document. `LazyPool` retries
+rather than latching a permanent failure (the same fail-closed retry
+behavior it already has for a database that's merely down — gates deny while
+the pool is absent), but logs this specific case at `ERROR` rather than the
+generic "database unreachable" `WARNING`, so a `postgres`-role misconfiguration
+in production shows up loudly in logs instead of retrying silently forever.
 
 ## 2. What the runtime role (`gw2mcp_app`) actually has
 

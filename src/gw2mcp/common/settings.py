@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     # xhigh/max down to high (their scales stop there).
     effort: str = ""
 
+    # Deployment environment. "production" flips on the startup guard in
+    # common/db.py that refuses a privileged (superuser/BYPASSRLS/CREATEROLE)
+    # database role — see docs/deployment.md.
+    app_env: Literal["dev", "production"] = "dev"
+
     # Persistence — local Supabase Postgres, direct connection (not PostgREST)
     database_url: str = "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
 

@@ -78,7 +78,11 @@ class AgentCore:
         self._provider = provider or build_provider(settings)
         # An injected pool is shared (the Discord adapter's admission gate
         # reads the same run_traces this writes) and owned by the injector.
-        self._pool = pool or LazyPool(settings.database_url, max_size=2)
+        self._pool = pool or LazyPool(
+            settings.database_url,
+            max_size=2,
+            forbid_privileged=settings.app_env == "production",
+        )
         self._owns_pool = pool is None
 
     async def ask(

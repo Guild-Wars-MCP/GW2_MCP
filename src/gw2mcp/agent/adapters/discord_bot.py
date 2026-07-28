@@ -237,7 +237,11 @@ class GW2Bot(discord.Client):
         self._settings = settings
         # One pool shared by the gate's reads and AgentCore's trace writes:
         # enforcement and accounting degrade together (fail closed).
-        pool = LazyPool(settings.database_url, max_size=settings.discord_db_pool_size)
+        pool = LazyPool(
+            settings.database_url,
+            max_size=settings.discord_db_pool_size,
+            forbid_privileged=settings.app_env == "production",
+        )
         client_factory = build_client_factory(settings)
         self._deps = BotDeps(
             gate=AdmissionGate(settings),

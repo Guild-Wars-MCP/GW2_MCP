@@ -73,7 +73,9 @@ class ServerDeps:
         cls, settings: Settings | None = None, *, start_sweeper: bool = True
     ) -> "ServerDeps":
         settings = settings or get_settings()
-        pool = await create_pool(settings.database_url)
+        pool = await create_pool(
+            settings.database_url, forbid_privileged=settings.app_env == "production"
+        )
         http = httpx.AsyncClient(
             headers={"User-Agent": settings.wiki_user_agent},
             timeout=httpx.Timeout(30.0),
