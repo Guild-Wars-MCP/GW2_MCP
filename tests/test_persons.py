@@ -130,3 +130,101 @@ async def test_get_gw2_key_returns_ciphertext():
 async def test_get_gw2_key_missing_person_or_key():
     pool = FakePool(rows=[None])
     assert await get_gw2_key(pool, str(PID)) is None
+
+
+class StatefulFakePool:
+    """Dict-backed fake modeling `persons` and `identities` well enough to
+    exercise unlink_discord's real post-state. Unlike FakePool above (which
+    replays a scripted list of rows), this one actually holds state across
+    calls — matched against the exact SQL strings persons.py issues — so a
+    test can act, then separately query, and see the fake's memory of prior
+    calls.
+    """
+
+    def __init__(
+        self,
+        persons: dict[str, bytes | None] | None = None,
+        identities: dict[str, str] | None = None,
+    ):
+        self._persons = dict(persons or {})  # person_id (str) -> ciphertext | None
+        self._identities = dict(identities or {})  # discord external_id -> person_id (str)
+
+    def transaction(self):
+        return contextlib.nullcontext()
+
+    @contextlib.asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    async def fetchrow(self, query, *args):
+        if "select gw2_api_key_ciphertext as ciphertext from persons where person_id" in query:
+            (person_id,) = args
+            pid = str(person_id)
+            return {"ciphertext": self._persons[pid]} if pid in self._persons else None
+        if (
+            "select gw2_api_key_ciphertext is not null as has_key from persons"
+            " where person_id" in query
+        ):
+            (person_id,) = args
+            pid = str(person_id)
+            return {"has_key": self._persons.get(pid) is not None}
+        if "select 1 as one from identities where provider = 'discord' and person_id" in query:
+            (person_id,) = args
+            pid = str(person_id)
+            return {"one": 1} if pid in self._identities.values() else None
+        raise AssertionError(f"StatefulFakePool: unhandled fetchrow query: {query!r}")
+
+    async def execute(self, query, *args):
+        if "update persons set gw2_api_key_ciphertext" in query:
+            person_id, ciphertext = args
+            self._persons[str(person_id)] = ciphertext
+            return "UPDATE 1"
+        if "delete from identities where provider = 'discord' and external_id" in query:
+            (external_id,) = args
+            if external_id in self._identities:
+                del self._identities[external_id]
+                return "DELETE 1"
+            return "DELETE 0"
+        raise AssertionError(f"StatefulFakePool: unhandled execute query: {query!r}")
+
+
+def _seeded_pool() -> tuple[StatefulFakePool, str, str]:
+    """Two persons, each with a discord identity, neither with a key yet."""
+    person_a = str(uuid.uuid4())
+    person_b = str(uuid.uuid4())
+    pool = StatefulFakePool(
+        persons={person_a: None, person_b: None},
+        identities={"discord-a": person_a, "discord-b": person_b},
+    )
+    return pool, person_a, person_b
+
+
+async def test_unlink_discord_removes_identity_but_keeps_person_and_key():
+    """unlink_discord deletes only the identities row (persons.py:88-93):
+    documents that the person row and stored GW2 key survive — /unlink is a
+    disconnect, not an account/data delete (see README + Discord copy)."""
+    pool, person_a, _ = _seeded_pool()
+    await set_gw2_key(pool, person_a, b"ciphertext-a")
+
+    assert await unlink_discord(pool, "discord-a") is True
+
+    assert await has_discord_link(pool, person_a) is False
+    assert await get_gw2_key(pool, person_a) == b"ciphertext-a"
+
+
+async def test_unlink_discord_second_call_is_idempotent():
+    pool, person_a, _ = _seeded_pool()
+    assert await unlink_discord(pool, "discord-a") is True
+    assert await unlink_discord(pool, "discord-a") is False
+
+
+async def test_unlink_discord_does_not_touch_other_users_rows():
+    pool, person_a, person_b = _seeded_pool()
+    await set_gw2_key(pool, person_a, b"ciphertext-a")
+    await set_gw2_key(pool, person_b, b"ciphertext-b")
+
+    assert await unlink_discord(pool, "discord-b") is True
+
+    assert await has_discord_link(pool, person_a) is True
+    assert await get_gw2_key(pool, person_a) == b"ciphertext-a"
+    assert await get_gw2_key(pool, person_b) == b"ciphertext-b"

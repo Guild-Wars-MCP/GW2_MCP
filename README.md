@@ -82,7 +82,9 @@ optionally store an encrypted GW2 API key through Discord slash commands:
 4. The bot stores the linked identity (person and tier); future `/gw2` calls run
    at the linked tier with higher rate limits.
 5. Optionally, `/setkey` opens a modal to securely store an encrypted GW2 API key.
-6. `/whoami` shows the current link status; `/unlink` revokes the authorization.
+6. `/whoami` shows the current link status; `/unlink` disconnects Discord only —
+   your account, stored GW2 API key, and history remain (delete them any time
+   from the /account page).
 
 #### /account — GW2 API key for MCP clients
 

@@ -240,7 +240,10 @@ WHOAMI_UNLINKED = (
     "You're not linked yet — you're on the anonymous tier. Use /link to connect your "
     "account for higher limits."
 )
-UNLINK_DONE = "Unlinked. Your account and history remain; use /link any time to re-link."
+UNLINK_DONE = (
+    "Discord disconnected. Your account, stored GW2 API key, and history remain — manage "
+    "or delete them on the /account page. Use /link any time to re-link."
+)
 UNLINK_NOT_LINKED = "Nothing to unlink — this Discord account isn't linked."
 SETKEY_NOT_LINKED = "You need to /link your account before storing a GW2 API key."
 SETKEY_SAVED = "GW2 API key saved (encrypted). Use /setkey with an empty value to remove it."

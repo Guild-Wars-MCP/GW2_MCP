@@ -289,7 +289,9 @@ class GW2Bot(discord.Client):
         async def link(interaction: discord.Interaction) -> None:
             await handle_link(interaction, self._deps)
 
-        @self.tree.command(name="unlink", description="Unlink your account")
+        @self.tree.command(
+            name="unlink", description="Disconnect Discord from your account (data is kept)"
+        )
         async def unlink(interaction: discord.Interaction) -> None:
             await handle_unlink(interaction, self._deps)
 
