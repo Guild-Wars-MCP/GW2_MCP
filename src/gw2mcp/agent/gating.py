@@ -1,32 +1,41 @@
 """Admission control for adapters fronting the agent core (spec §6.6):
 per-user/per-guild rate limits and the global monthly budget kill-switch,
-enforced as one aggregate query over run_traces — no counters table, correct
-across restarts. Adapter-agnostic on purpose: lives beside core.py, not under
-adapters/, so a future web adapter can reuse it.
+enforced as one aggregate query over run_traces plus the budget_ledger
+reservation table — no counters table, correct across restarts.
+Adapter-agnostic on purpose: lives beside core.py, not under adapters/, so a
+future web adapter can reuse it.
 
-Fail-closed: no pool, or any query error, denies the request. Known
-limitation: this is a read-then-decide check against already-persisted
-traces, so concurrent asks can briefly exceed a cap — the Discord adapter
-serializes each user's own asks to cover the common case (see discord_bot).
-Identity resolution (discord id → person/tier) rides in the same query;
-linked persons are limited per-person by tier, unlinked users by the
-anonymous limits.
+Fail-closed: no pool, or any query error, denies the request. Budget
+admission is atomic: check() takes the process-wide advisory lock
+(ledger.LOCK_CLASS, ledger.BUDGET_LOCK_KEY) before reading month-to-date
+spend, and — on ALLOW — inserts a 'reserved' budget_ledger row for
+budget_reserve_usd in the same transaction, before releasing the lock. That
+serializes admission across coroutines *and* processes, so concurrent asks
+can no longer race past the cap between the read and the write. The caller
+settles the reservation with the actual cost once the run completes
+(ledger.settle); an unsettled reservation still counts against the budget
+until budget_reservation_ttl_s elapses, so a crashed run self-releases
+without ever uncapping spend. Identity resolution (discord id → person/tier)
+rides in the same query; linked persons are limited per-person by tier,
+unlinked users by the anonymous limits.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
+from gw2mcp.agent.ledger import BUDGET_LOCK_KEY, LOCK_CLASS
 from gw2mcp.common.settings import Settings
 
 logger = logging.getLogger(__name__)
 
 
 class Pool(Protocol):
-    async def fetchrow(self, query: str, *args): ...
+    def acquire(self): ...
 
 
 class Verdict(Enum):
@@ -42,6 +51,7 @@ class GateResult:
     verdict: Verdict
     person_id: str | None = None
     tier: str | None = None
+    reservation_id: str | None = None
 
 
 def tier_user_max(settings: Settings, tier: str) -> int:
@@ -62,8 +72,10 @@ with person as (
 select
   (select person_id from person) as person_id,
   (select tier from person) as tier,
-  (select coalesce(sum(cost_usd), 0) from run_traces
-    where created_at >= date_trunc('month', now())) as month_spend,
+  (select coalesce(sum(amount_usd), 0) from budget_ledger
+    where created_at >= date_trunc('month', now())
+      and (state = 'settled'
+           or created_at >= now() - make_interval(secs => $5))) as month_spend,
   (select count(*) from run_traces
     where user_id = $1 and created_at >= now() - make_interval(secs => $2)) as user_count,
   (select count(*) from run_traces
@@ -80,21 +92,7 @@ class AdmissionGate:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
-    async def check(self, pool: Pool | None, user_id: str, guild_id: str | None) -> GateResult:
-        if pool is None:
-            return GateResult(Verdict.UNAVAILABLE)
-        s = self._settings
-        try:
-            row = await pool.fetchrow(
-                _GATE_SQL,
-                user_id,
-                float(s.rate_limit_user_window_s),
-                guild_id,
-                float(s.rate_limit_guild_window_s),
-            )
-        except Exception:
-            logger.exception("admission gate query failed; failing closed")
-            return GateResult(Verdict.UNAVAILABLE)
+    def _decide(self, row, s: Settings, guild_id: str | None) -> GateResult:
         person_id = str(row["person_id"]) if row["person_id"] is not None else None
         tier = row["tier"]
 
@@ -112,3 +110,44 @@ class AdmissionGate:
         if guild_id is not None and row["guild_count"] >= s.rate_limit_guild_max:
             return result(Verdict.GUILD_RATE_LIMITED)
         return result(Verdict.ALLOW)
+
+    async def check(self, pool: Pool | None, user_id: str, guild_id: str | None) -> GateResult:
+        if pool is None:
+            return GateResult(Verdict.UNAVAILABLE)
+        s = self._settings
+        try:
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    # Serializes admission across coroutines AND processes; the
+                    # lock releases at commit. Admission requires a successful
+                    # WRITE, so a write-failing DB fails closed.
+                    await conn.execute(
+                        "select pg_advisory_xact_lock($1, $2)", LOCK_CLASS, BUDGET_LOCK_KEY
+                    )
+                    row = await conn.fetchrow(
+                        _GATE_SQL,
+                        user_id,
+                        float(s.rate_limit_user_window_s),
+                        guild_id,
+                        float(s.rate_limit_guild_window_s),
+                        float(s.budget_reservation_ttl_s),
+                    )
+                    verdict_result = self._decide(row, s, guild_id)
+                    if verdict_result.verdict is not Verdict.ALLOW:
+                        return verdict_result
+                    reservation_id = str(uuid.uuid4())
+                    await conn.execute(
+                        "insert into budget_ledger (reservation_id, amount_usd, state)"
+                        " values ($1, $2, 'reserved')",
+                        uuid.UUID(reservation_id),
+                        s.budget_reserve_usd,
+                    )
+                    return GateResult(
+                        Verdict.ALLOW,
+                        person_id=verdict_result.person_id,
+                        tier=verdict_result.tier,
+                        reservation_id=reservation_id,
+                    )
+        except Exception:
+            logger.exception("admission gate query failed; failing closed")
+            return GateResult(Verdict.UNAVAILABLE)

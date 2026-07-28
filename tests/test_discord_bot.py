@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 
 from gw2mcp.agent.adapters import discord_bot
 from gw2mcp.agent.adapters.discord_bot import (
@@ -86,15 +87,24 @@ class FakeGate:
         verdict: Verdict = Verdict.ALLOW,
         person_id: str | None = None,
         tier: str | None = None,
+        reservation_id: str | None = "11111111-1111-1111-1111-111111111111",
     ) -> None:
         self.verdict = verdict
         self.person_id = person_id
         self.tier = tier
+        # ALLOW results carry a reservation_id in production (gating.py); a
+        # denial never does. Only meaningful when verdict is ALLOW.
+        self.reservation_id = reservation_id if verdict is Verdict.ALLOW else None
         self.checks: list[tuple] = []
 
     async def check(self, pool, user_id, guild_id) -> GateResult:
         self.checks.append((user_id, guild_id))
-        return GateResult(self.verdict, person_id=self.person_id, tier=self.tier)
+        return GateResult(
+            self.verdict,
+            person_id=self.person_id,
+            tier=self.tier,
+            reservation_id=self.reservation_id,
+        )
 
 
 class FakePoolHandle:
@@ -111,6 +121,29 @@ class AvailablePoolHandle:
 
     async def get(self):
         return "pool"
+
+    async def aclose(self) -> None:
+        pass
+
+
+class RecordingSettlePool:
+    """Fake asyncpg-like pool: records execute() calls so tests can assert on
+    what ledger.settle sends it."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    async def execute(self, sql, *args):
+        self.calls.append((sql, args))
+        return "UPDATE 1"
+
+
+class RecordingPoolHandle:
+    def __init__(self, pool) -> None:
+        self._pool = pool
+
+    async def get(self):
+        return self._pool
 
     async def aclose(self) -> None:
         pass
@@ -334,6 +367,21 @@ async def test_agent_failure_yields_friendly_error(settings):
     assert interaction.edits == [ERROR_TEXT]
 
 
+async def test_successful_ask_settles_reservation(settings):
+    interaction = FakeInteraction()
+    agent = FakeAgentCore()
+    settle_pool = RecordingSettlePool()
+    rid = "22222222-2222-2222-2222-222222222222"
+    gate = FakeGate(reservation_id=rid)
+    deps = _deps(settings, gate=gate, agent=agent, pool=RecordingPoolHandle(settle_pool))
+    await handle_ask(interaction, "q", deps)
+
+    assert len(settle_pool.calls) == 1
+    sql, args = settle_pool.calls[0]
+    assert "update budget_ledger" in sql
+    assert args[0] == uuid.UUID(rid)
+
+
 async def test_same_user_serialized_different_users_concurrent(settings):
     # Same user: the per-user lock serializes the gate+ask critical section.
     agent = FakeAgentCore()
@@ -344,7 +392,12 @@ async def test_same_user_serialized_different_users_concurrent(settings):
     )
     assert agent.max_concurrent == 1
 
-    # Different users: no cross-user serialization.
+    # Different users: no cross-user serialization. This is no longer the
+    # line protecting the budget cap from a race — that correctness now
+    # comes from gating.check()'s advisory-locked reservation transaction
+    # (see gating.py), which serializes admission at the DB level across
+    # coroutines *and* processes. The per-user lock here only exists to
+    # collapse one spammy user's own concurrent /ask calls.
     agent2 = FakeAgentCore()
     deps2 = _deps(settings, agent=agent2)
 

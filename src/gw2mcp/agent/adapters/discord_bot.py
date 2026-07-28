@@ -23,6 +23,7 @@ from typing import Callable
 import discord
 from discord import app_commands
 
+from gw2mcp.agent import ledger
 from gw2mcp.agent.adapters.discord_render import (
     ABOUT_TEXT,
     ALREADY_LINKED_TEXT,
@@ -129,6 +130,14 @@ async def handle_ask(interaction, question: str, deps: BotDeps) -> None:
                 UserContext(user_id=user_id, guild_id=guild_id, person_id=result.person_id),
                 on_progress=progress,
             )
+            if result.reservation_id is not None:
+                # ledger.settle swallows its own errors (logs + lets the
+                # reservation expire) so a settle failure can never break the
+                # answer path below. If ask() raised instead, we never reach
+                # here — the reservation simply expires (conservative).
+                await ledger.settle(
+                    await deps.pool.get(), result.reservation_id, answer.trace.cost_usd
+                )
 
         progress.finish()
         chunks = render_answer_chunks(answer.text, answer.citations)
