@@ -2,13 +2,14 @@
 pre-ledger implementation: N concurrent checks near the cap all used to admit.
 
 Skipped (not errored) whenever the fixture can't run cleanly: local Supabase
-unreachable, OR reachable but migration 20260727000000_budget_ledger hasn't
-been applied yet (the table doesn't exist). Both are self-skipping so
-`uv run pytest -q` stays green without any marker deselection.
+unreachable, OR reachable but the relevant migration hasn't been applied yet
+(the table doesn't exist). Both are self-skipping so `uv run pytest -q` stays
+green without any marker deselection.
 
-The person-gate race test (`test_one_person_cannot_race_mcp_tool_limit` in the
-task brief) is intentionally NOT here: Task 5 owns extracting the gate helper
-these tests would call, and adds its own concurrency test alongside it.
+The person-gate race test below (`test_one_person_cannot_race_mcp_tool_limit`)
+calls Task 5's extracted `person_gate.admit()` helper directly against
+mcp_tool_calls (migration 20260724000000_persons_identities) — a separate
+table from budget_ledger, so it uses its own `_pool_or_skip` table check.
 """
 
 from __future__ import annotations
@@ -17,28 +18,30 @@ import asyncio
 import uuid
 
 import pytest
+from fastmcp.exceptions import ToolError
 
 from gw2mcp.agent import ledger
 from gw2mcp.agent.gating import AdmissionGate, Verdict
 from gw2mcp.common.db import create_pool
 from gw2mcp.common.settings import Settings
+from gw2mcp.mcpserver.person_gate import admit
 
 DSN = "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
 
 
-async def _pool_or_skip():
+async def _pool_or_skip(table: str = "budget_ledger"):
     try:
         pool = await create_pool(DSN, max_size=25)
     except Exception:
         pytest.skip("local Supabase not running")
     try:
-        exists = await pool.fetchval("select to_regclass('public.budget_ledger')")
+        exists = await pool.fetchval(f"select to_regclass('public.{table}')")
     except Exception:
         await pool.close()
         pytest.skip("local Supabase not running")
     if exists is None:
         await pool.close()
-        pytest.skip("migration 20260727000000_budget_ledger not applied")
+        pytest.skip(f"migration for {table} not applied")
     return pool
 
 
@@ -135,4 +138,33 @@ async def test_settle_records_actual_cost_on_ledger_row():
         assert float(row["amount_usd"]) == pytest.approx(actual_usd)
     finally:
         await pool.execute("delete from budget_ledger")
+        await pool.close()
+
+
+@pytest.mark.integration
+async def test_one_person_cannot_race_mcp_tool_limit():
+    """50 concurrent admit() calls for one person against a cap of 10 — the
+    old plain aggregate-query gate let concurrent calls race the read, so
+    every one of the 50 would see count < 10 and all admit. The per-person
+    advisory lock (PERSON_LOCK_CLASS) serializes them instead."""
+    pool = await _pool_or_skip(table="mcp_tool_calls")
+    pid = uuid.uuid4()
+    try:
+        await pool.execute("delete from mcp_tool_calls where person_id = $1", pid)
+        s = Settings(_env_file=None, mcp_person_rate_max=10, mcp_person_rate_window_s=600.0)
+        results = await asyncio.gather(
+            *(admit(pool, pid, "some_tool", s) for _ in range(50)),
+            return_exceptions=True,
+        )
+        for r in results:
+            if isinstance(r, Exception):
+                assert isinstance(r, ToolError), r  # only rate-limit denials, no real errors
+        succeeded = [r for r in results if not isinstance(r, Exception)]
+        assert len(succeeded) <= 10
+        count = await pool.fetchval(
+            "select count(*) from mcp_tool_calls where person_id = $1", pid
+        )
+        assert count <= 10
+    finally:
+        await pool.execute("delete from mcp_tool_calls where person_id = $1", pid)
         await pool.close()

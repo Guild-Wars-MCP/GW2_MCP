@@ -10,6 +10,7 @@ import asyncpg
 from gw2mcp.auth.persons import (
     LinkOutcome,
     PersonRow,
+    get_by_workos_id,
     get_gw2_key,
     get_or_create_by_workos_id,
     has_discord_link,
@@ -56,6 +57,18 @@ async def test_get_or_create_returns_person_row():
     row = await get_or_create_by_workos_id(pool, "user_01ABC")
     assert row == PersonRow(person_id=str(PID), tier="linked")
     assert pool.executed[0][1] == ("user_01ABC",)
+
+
+async def test_get_by_workos_id_returns_row():
+    pool = FakePool(rows=[{"person_id": PID, "tier": "linked"}])
+    row = await get_by_workos_id(pool, "user_01ABC")
+    assert row == PersonRow(person_id=str(PID), tier="linked")
+    assert pool.executed[0][1] == ("user_01ABC",)
+
+
+async def test_get_by_workos_id_returns_none():
+    pool = FakePool(rows=[None])
+    assert await get_by_workos_id(pool, "user_01ABC") is None
 
 
 async def test_resolve_discord_hit_and_miss():

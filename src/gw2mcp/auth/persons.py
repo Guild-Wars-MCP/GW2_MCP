@@ -37,9 +37,21 @@ join persons p using (person_id)
 where i.provider = 'discord' and i.external_id = $1
 """
 
+_SELECT_BY_WORKOS = "select person_id, tier from persons where workos_user_id = $1"
+
 
 async def get_or_create_by_workos_id(pool, workos_user_id: str) -> PersonRow:
     row = await pool.fetchrow(_UPSERT_PERSON, workos_user_id)
+    return PersonRow(person_id=str(row["person_id"]), tier=row["tier"])
+
+
+async def get_by_workos_id(pool, workos_user_id: str) -> PersonRow | None:
+    """SELECT-only lookup so the common case (returning caller) never touches
+    the upsert's write path — get_or_create_by_workos_id is the fallback for
+    a sub's first-ever call."""
+    row = await pool.fetchrow(_SELECT_BY_WORKOS, workos_user_id)
+    if row is None:
+        return None
     return PersonRow(person_id=str(row["person_id"]), tier=row["tier"])
 
 
