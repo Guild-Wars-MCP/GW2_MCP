@@ -237,6 +237,16 @@ previous calendar month; `cache_entries` expire per-row on their own TTL.
 See [`docs/data-retention.md`](docs/data-retention.md) for the full policy,
 including what's collected, the access boundary, and deletion behavior.
 
+## Production deployment
+
+Running against a hosted/production Supabase or Postgres instance needs a
+different database role than local dev (`gw2mcp_app`, not `postgres`), a
+password set for that role, and a decision on the Supabase Data API. See
+[`docs/deployment.md`](docs/deployment.md) for credential separation, the
+runtime role's exact privileges, Data API guidance, a residual `service_role`
+risk, a portability caveat for hosted projects, reverse-proxy setup, and the
+process model for scaling.
+
 ## Politeness & attribution
 
 - Wiki requests carry a descriptive User-Agent and are limited to ≤ 2 req/s.

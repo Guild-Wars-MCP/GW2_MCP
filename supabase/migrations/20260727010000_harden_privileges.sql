@@ -56,7 +56,10 @@ revoke create on schema public from public;
 -- PUBLIC pseudo-role's own grant has to be revoked directly, or
 -- has_schema_privilege('anon', 'public', 'USAGE') stays true. gw2mcp_app,
 -- postgres, and service_role are unaffected: they keep USAGE via their own
--- explicit grants (gw2mcp_app's grant above; postgres is superuser;
+-- explicit grants (gw2mcp_app's grant above; postgres has its own
+-- pre-existing explicit grant on schema public — on Supabase, postgres is
+-- NOT the superuser (rolsuper=false), supabase_admin is, so this is an
+-- ordinary role-level grant like the others, not a superuser bypass;
 -- service_role has its own Supabase-managed grant), none of which route
 -- through PUBLIC.
 -- Side effect: this also strips the PUBLIC-derived USAGE that authenticator,
