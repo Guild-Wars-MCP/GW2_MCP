@@ -96,6 +96,11 @@ class Settings(BaseSettings):
     rate_limit_tier_trusted_max: int = 60
     rate_limit_tier_admin_max: int = 1000
     monthly_budget_usd: float = 50.0  # P0: sum(cost_usd) across ALL runs, calendar month
+    # C1 atomic admission: estimated per-run reservation, and how long an
+    # unsettled reservation keeps counting against the budget (crashed-run
+    # reconciliation policy — see agent/ledger.py).
+    budget_reserve_usd: float = 0.25
+    budget_reservation_ttl_s: float = 600.0
 
     # Observability
     run_log_path: str = "logs/runs.jsonl"
