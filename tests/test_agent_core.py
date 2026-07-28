@@ -253,3 +253,78 @@ async def test_persist_run_trace_null_person_id():
     await tracelog.persist_run_trace(pool, RunTrace(question="q", model_id="m"))
     _, args = pool.args
     assert args[-1] is None
+
+
+class StubLazyPool:
+    """LazyPool duck-type whose get() hands back a pre-built RecordingPool,
+    so AgentCore's normal persistence path (_record -> self._pool.get()) can
+    be asserted on without touching Postgres."""
+
+    def __init__(self, pool: RecordingPool) -> None:
+        self._pool = pool
+
+    async def get(self) -> RecordingPool:
+        return self._pool
+
+
+async def test_long_question_truncated_in_trace_llm_gets_full(settings, server_deps):
+    """Challenge 3 (data retention): the persisted/logged trace.question is
+    bounded to trace_question_max_chars, but the LLM still receives the
+    untruncated question — only the trace copy is cut."""
+    long_question = "q" * 10_000
+    provider = FakeProvider([llm_text("Answer. <sources>[]</sources>")])
+    recording_pool = RecordingPool()
+
+    server = create_server(server_deps)
+    core = AgentCore(
+        settings,
+        lambda: AgentMcpClient.from_inmemory(server),
+        provider=provider,
+        pool=StubLazyPool(recording_pool),
+    )
+    try:
+        answer = await core.ask(long_question)
+    finally:
+        await core.aclose()
+
+    expected = long_question[: settings.trace_question_max_chars]
+    assert len(expected) == settings.trace_question_max_chars
+
+    # The provider (i.e. the LLM) saw the FULL question, unmodified.
+    assert provider.sent_histories[0][0] == {"role": "user", "content": long_question}
+
+    # The trace object, the Postgres insert args, and the JSONL line all
+    # carry the truncated copy.
+    assert answer.trace.question == expected
+
+    _, args = recording_pool.args
+    assert args[1] == expected
+
+    log_lines = Path(settings.run_log_path).read_text().strip().splitlines()
+    last = json.loads(log_lines[-1])
+    assert last["question"] == expected
+
+
+async def test_long_exception_message_truncated_in_trace_error(settings, server_deps):
+    """A blown-up run must not persist an unbounded exception string."""
+
+    class BoomProvider:
+        def user_message(self, text):
+            return {"role": "user", "content": text}
+
+        def tool_result_messages(self, results):
+            return []
+
+        async def send(self, *args, **kwargs):
+            raise RuntimeError("x" * 5_000)
+
+    core = _core(settings, server_deps, BoomProvider())
+    try:
+        answer = await core.ask("question")
+    finally:
+        await core.aclose()
+
+    assert answer.trace.error is not None
+    assert len(answer.trace.error) == settings.trace_error_max_chars
+    # The marker (exception type) survives the truncation.
+    assert answer.trace.error.startswith("RuntimeError: ")

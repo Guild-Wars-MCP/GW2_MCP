@@ -90,7 +90,9 @@ class AgentCore:
     ) -> Answer:
         user = user_context or UserContext()
         trace = RunTrace(
-            question=question,
+            # Only the trace copy is bounded (Challenge 3, data retention);
+            # the LLM still gets the full `question` local below.
+            question=question[: self._settings.trace_question_max_chars],
             model_id=self._settings.model_id,
             provider=self._settings.llm_provider,
             user_id=user.user_id,
@@ -154,7 +156,7 @@ class AgentCore:
                     citations = list(executor.citations_seen)
         except Exception as exc:
             logger.exception("agent run failed", extra={"data": {"run_id": trace.run_id}})
-            trace.error = f"{type(exc).__name__}: {exc}"
+            trace.error = f"{type(exc).__name__}: {exc}"[: self._settings.trace_error_max_chars]
             text = "Sorry — something went wrong while answering. Please try again."
             citations = []
         finally:

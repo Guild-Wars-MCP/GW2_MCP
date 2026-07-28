@@ -29,3 +29,5 @@ def setup_logging(level: int = logging.INFO) -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level)
+    # Pin: discord.py DEBUG logs raw gateway payloads, which include modal values.
+    logging.getLogger("discord").setLevel(logging.INFO)

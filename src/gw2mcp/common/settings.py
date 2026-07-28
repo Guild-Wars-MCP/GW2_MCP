@@ -104,6 +104,15 @@ class Settings(BaseSettings):
 
     # Observability
     run_log_path: str = "logs/runs.jsonl"
+    # Challenge 3 (data retention): bound what a run trace can carry, so a
+    # pathological question/exception can't blow up the JSONL file or the
+    # run_traces row. The full question still reaches the LLM — only the
+    # persisted/logged copy is cut.
+    trace_question_max_chars: int = 2000
+    trace_error_max_chars: int = 500
+    # Consumed by the Task 7 retention sweeper, not by this module directly.
+    trace_retention_days: int = 90
+    retention_sweep_interval_s: float = 21600.0
 
 
 @lru_cache
