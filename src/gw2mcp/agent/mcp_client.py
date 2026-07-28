@@ -86,7 +86,11 @@ def build_client_factory(settings: Settings) -> Callable[[], AgentMcpClient]:
 
     from gw2mcp.mcpserver.app import create_server
 
-    server = create_server(trust_caller_identity=True)
+    # start_sweeper=False: the embedding Discord bot runs the process-wide
+    # sweeper (see discord_bot.GW2Bot.setup_hook) — a second sweep_forever
+    # loop over this in-process server's own ServerDeps would just issue
+    # the same DELETEs twice on every cycle (Task 7 review finding).
+    server = create_server(trust_caller_identity=True, start_sweeper=False)
 
     def inmemory_factory() -> AgentMcpClient:
         return AgentMcpClient.from_inmemory(server)

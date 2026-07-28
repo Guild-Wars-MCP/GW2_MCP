@@ -55,7 +55,12 @@ def build_auth(settings: Settings) -> AuthKitProvider | None:
     )
 
 
-def create_server(deps: ServerDeps | None = None, *, trust_caller_identity: bool = False) -> FastMCP:
+def create_server(
+    deps: ServerDeps | None = None,
+    *,
+    trust_caller_identity: bool = False,
+    start_sweeper: bool = True,
+) -> FastMCP:
     settings = deps.settings if deps is not None else get_settings()
     auth = build_auth(settings)
     mcp = FastMCP("gw2mcp", instructions=INSTRUCTIONS, auth=auth)
@@ -63,7 +68,11 @@ def create_server(deps: ServerDeps | None = None, *, trust_caller_identity: bool
     # in-process agent factory (build_client_factory), never HTTP/stdio, so
     # remote callers cannot spoof gw2mcp_person_id request meta.
     mcp._gw2mcp_trust_caller_identity = trust_caller_identity
-    holder = DepsHolder(deps)
+    # start_sweeper=False: the in-process agent factory (build_client_factory)
+    # passes this because its embedding Discord bot already runs the
+    # process-wide retention sweeper — see mcp_client.py. The stdio/HTTP
+    # gw2mcp-server entrypoint keeps the default True.
+    holder = DepsHolder(deps, start_sweeper=start_sweeper)
     # In-process callers — the Discord bot's /setkey — use this to invalidate
     # per-person account caches after a key change.
     mcp._gw2mcp_deps_holder = holder

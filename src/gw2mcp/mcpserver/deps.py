@@ -39,6 +39,20 @@ class _PoolHandle:
         return self._pool
 
 
+def _start_sweeper_task(
+    pool: asyncpg.Pool | None, settings: Settings, *, start_sweeper: bool
+) -> asyncio.Task | None:
+    """Gates Task 7's retention sweeper behind `start_sweeper` so the
+    in-process embedding (the Discord bot's own MCP server, built via
+    build_client_factory) doesn't end up running a second sweep_forever
+    loop alongside the bot's own — see _PoolHandle's docstring for why this
+    one needs its own pool handle at all. Split out from build() so the
+    gating logic can be unit-tested without a real Postgres connection."""
+    if not start_sweeper:
+        return None
+    return asyncio.create_task(retention.sweep_forever(_PoolHandle(pool), settings))
+
+
 @dataclass
 class ServerDeps:
     settings: Settings
@@ -55,7 +69,9 @@ class ServerDeps:
     _sweep_task: asyncio.Task | None = field(default=None, repr=False)
 
     @classmethod
-    async def build(cls, settings: Settings | None = None) -> "ServerDeps":
+    async def build(
+        cls, settings: Settings | None = None, *, start_sweeper: bool = True
+    ) -> "ServerDeps":
         settings = settings or get_settings()
         pool = await create_pool(settings.database_url)
         http = httpx.AsyncClient(
@@ -86,9 +102,11 @@ class ServerDeps:
         # stdio/HTTP FastMCP entrypoints), so today process exit is what
         # actually reaps this task — aclose() is here for whenever that gap
         # is closed, and so tests/embedders that DO call it behave correctly.
-        deps._sweep_task = asyncio.create_task(
-            retention.sweep_forever(_PoolHandle(pool), settings)
-        )
+        # start_sweeper=False is how the embedding Discord bot (whose own
+        # setup_hook already runs the process-wide sweeper) avoids a second,
+        # duplicate sweep_forever loop over its in-process MCP server's
+        # ServerDeps — see mcp_client.build_client_factory.
+        deps._sweep_task = _start_sweeper_task(pool, settings, start_sweeper=start_sweeper)
         return deps
 
     async def aclose(self) -> None:
@@ -102,15 +120,20 @@ class ServerDeps:
 
 
 class DepsHolder:
-    """Lazy async singleton for ServerDeps, shared by all registered tools."""
+    """Lazy async singleton for ServerDeps, shared by all registered tools.
 
-    def __init__(self, deps: ServerDeps | None = None) -> None:
+    `start_sweeper` only matters on the lazy-build path (`deps=None`): a
+    pre-built ServerDeps (tests, or a caller that built its own) already
+    made that call when it was constructed."""
+
+    def __init__(self, deps: ServerDeps | None = None, *, start_sweeper: bool = True) -> None:
         self._deps = deps
+        self._start_sweeper = start_sweeper
         self._lock = asyncio.Lock()
 
     async def get(self) -> ServerDeps:
         if self._deps is None:
             async with self._lock:
                 if self._deps is None:
-                    self._deps = await ServerDeps.build()
+                    self._deps = await ServerDeps.build(start_sweeper=self._start_sweeper)
         return self._deps

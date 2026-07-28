@@ -1,11 +1,15 @@
 """The MCP layer end to end over the real in-memory transport: tool discovery,
 call round-trips, and typed-error -> MCP error conversion."""
 
+import asyncio
+import contextlib
+
 import pytest
 import respx
 from fastmcp import Client
 
 from gw2mcp.mcpserver.app import build_auth, create_server
+from gw2mcp.mcpserver.deps import _start_sweeper_task
 
 WIKI_API = "https://wiki.guildwars2.com/api.php"
 
@@ -164,3 +168,36 @@ async def test_recipe_tools_roundtrip(server_deps):
         recipe = await client.call_tool("get_recipe", {"recipe_id": 7319})
     assert recipe.data["output_item"]["name"] == "Spiritwood Plank"
     assert recipe.data["ingredients"][0] == {"item_id": 19685, "name": "Mithril Ingot", "count": 50}
+
+
+# --- Task 7 review fix: start_sweeper avoids a duplicate in-process sweeper -
+
+
+def test_create_server_default_start_sweeper_is_true(server_deps):
+    """The stdio/HTTP gw2mcp-server entrypoint calls create_server() with no
+    start_sweeper argument at all — it must keep running its own sweeper."""
+    server = create_server(server_deps)
+    assert server._gw2mcp_deps_holder._start_sweeper is True
+
+
+def test_create_server_start_sweeper_false_threads_into_holder(server_deps):
+    """mcp_client.build_client_factory's in-process branch passes
+    start_sweeper=False (the embedding Discord bot already runs the
+    process-wide sweeper) — confirm create_server actually plumbs the flag
+    through to the DepsHolder that will decide whether to start one."""
+    server = create_server(server_deps, start_sweeper=False)
+    assert server._gw2mcp_deps_holder._start_sweeper is False
+
+
+async def test_start_sweeper_task_creates_a_task_by_default(settings):
+    task = _start_sweeper_task(None, settings, start_sweeper=True)
+    try:
+        assert isinstance(task, asyncio.Task)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+async def test_start_sweeper_task_suppressed_creates_no_task(settings):
+    assert _start_sweeper_task(None, settings, start_sweeper=False) is None
