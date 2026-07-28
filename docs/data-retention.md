@@ -101,8 +101,8 @@ this project's intended access boundary, not yet a database-enforced one.
 
 ## Deletion behavior
 
-**Per-person deletion (`/account` delete) is designed but not yet built** —
-it lands in Task 11 of the security-hardening plan, on top of the
+**Per-person deletion (`/account` delete) is implemented** — a confirmed
+POST to `/account/delete` (Task 11) calls the
 `persons.delete_person_data(pool, person_id)` helper, implemented in Task 10.
 As implemented:
 
