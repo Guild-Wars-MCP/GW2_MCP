@@ -14,6 +14,7 @@ imports; this module is deliberately just wiring.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections import defaultdict
@@ -50,6 +51,7 @@ from gw2mcp.auth import persons
 from gw2mcp.auth.crypto import encrypt_gw2_key
 from gw2mcp.auth.linktoken import sign_token
 from gw2mcp.auth.workos_link import link_configured
+from gw2mcp.common import retention
 from gw2mcp.common.db import LazyPool
 from gw2mcp.common.logging import setup_logging
 from gw2mcp.common.settings import Settings, get_settings
@@ -270,6 +272,7 @@ class GW2Bot(discord.Client):
             settings=settings,
             client_factory=client_factory,
         )
+        self._sweep_task: asyncio.Task | None = None
         self._register_commands()
 
     def _register_commands(self) -> None:
@@ -327,6 +330,13 @@ class GW2Bot(discord.Client):
 
     async def setup_hook(self) -> None:
         await self._deps.pool.get()  # best-effort warm; failure just logs and retries later
+        # Task 7: the only place mcp_tool_calls/run_traces/cache_entries/
+        # budget_ledger pruning happens — never inline on a request path.
+        self._sweep_task = asyncio.create_task(
+            retention.sweep_forever(
+                self._deps.pool, self._settings, run_log_path=self._settings.run_log_path
+            )
+        )
         if self._settings.discord_dev_guild_id:
             guild = discord.Object(id=int(self._settings.discord_dev_guild_id))
             self.tree.copy_global_to(guild=guild)
@@ -340,6 +350,10 @@ class GW2Bot(discord.Client):
             logger.info("synced global commands (may take up to an hour to propagate)")
 
     async def close(self) -> None:
+        if self._sweep_task is not None:
+            self._sweep_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._sweep_task
         await self._deps.agent.aclose()  # no-op on the shared pool (bot owns it)
         await self._deps.pool.aclose()
         await super().close()

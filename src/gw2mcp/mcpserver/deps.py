@@ -8,11 +8,13 @@ transport). Tests inject a pre-built ServerDeps with fakes instead.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import contextlib
+from dataclasses import dataclass, field
 
 import asyncpg
 import httpx
 
+from gw2mcp.common import retention
 from gw2mcp.common.db import create_pool
 from gw2mcp.common.settings import Settings, get_settings
 from gw2mcp.mcpserver.cache import CacheRepo, PostgresCacheRepo
@@ -24,6 +26,19 @@ from gw2mcp.mcpserver.ratelimit import AsyncRateLimiter
 from gw2mcp.mcpserver.wiki_client import WikiClient
 
 
+class _PoolHandle:
+    """Adapts a plain, already-created asyncpg pool to the `lazy_pool`
+    duck type `retention.sweep_forever` expects (an object with async
+    `get()`) — unlike the Discord bot's LazyPool, ServerDeps builds its pool
+    once up front, so there's nothing to lazily create here."""
+
+    def __init__(self, pool: asyncpg.Pool | None) -> None:
+        self._pool = pool
+
+    async def get(self) -> asyncpg.Pool | None:
+        return self._pool
+
+
 @dataclass
 class ServerDeps:
     settings: Settings
@@ -33,6 +48,11 @@ class ServerDeps:
     wiki: WikiClient
     gw2: Gw2ApiClient
     gw2account: Gw2AccountClient
+    # Task 7 retention sweeper task handle, set by build() right after
+    # construction. No run_log_path here — the MCP server has no run.jsonl of
+    # its own (that's the Discord/agent-core adapter's artifact); this sweep
+    # only owns the four DB tables.
+    _sweep_task: asyncio.Task | None = field(default=None, repr=False)
 
     @classmethod
     async def build(cls, settings: Settings | None = None) -> "ServerDeps":
@@ -50,7 +70,7 @@ class ServerDeps:
         pois = PoiIndexRepo(pool, http, settings)
         gw2 = Gw2ApiClient(http, cache, names, pois, settings)
         gw2account = Gw2AccountClient(http, settings)
-        return cls(
+        deps = cls(
             settings=settings,
             pool=pool,
             http=http,
@@ -59,8 +79,23 @@ class ServerDeps:
             gw2=gw2,
             gw2account=gw2account,
         )
+        # Task 7: the only place run_traces/mcp_tool_calls/cache_entries/
+        # budget_ledger pruning happens — never inline on a request path.
+        # Cancelled in aclose() below; nothing in this process currently
+        # calls aclose() on shutdown (no lifespan hook is wired for the
+        # stdio/HTTP FastMCP entrypoints), so today process exit is what
+        # actually reaps this task — aclose() is here for whenever that gap
+        # is closed, and so tests/embedders that DO call it behave correctly.
+        deps._sweep_task = asyncio.create_task(
+            retention.sweep_forever(_PoolHandle(pool), settings)
+        )
+        return deps
 
     async def aclose(self) -> None:
+        if self._sweep_task is not None:
+            self._sweep_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._sweep_task
         await self.http.aclose()
         if self.pool is not None:
             await self.pool.close()
