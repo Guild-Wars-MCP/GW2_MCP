@@ -34,6 +34,8 @@ from gw2mcp.mcpserver.person_context import person_id_from_meta
 MAX_ENTRIES = 100
 MAX_IDS = 50
 MAX_RESOLUTION_REQUESTS = 7  # + the 1 account call = 8 upstream max (spec)
+MAX_CHAR_NAME_CHARS = 50
+MAX_FILTER_CHARS = 100
 
 _ACC = frozenset({"account"})
 
@@ -274,6 +276,8 @@ def register_gw2account_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         }
         if section not in paths:
             raise ToolError('section must be "bank", "materials" or "shared"')
+        if name_filter is not None and len(name_filter) > MAX_FILTER_CHARS:
+            raise ToolError(f"name_filter too long (max {MAX_FILTER_CHARS} characters)")
         deps = await holder.get()
         ctx = await _resolve_account(deps, "my_storage", section)
         if isinstance(ctx, dict):
@@ -314,6 +318,10 @@ def register_gw2account_tools(mcp: FastMCP, holder: DepsHolder) -> None:
             raise ToolError(f"section must be one of {sections}")
         if section != "list" and not name:
             raise ToolError(f'section "{section}" requires a character name')
+        if name is not None and len(name) > MAX_CHAR_NAME_CHARS:
+            raise ToolError(f"name too long (max {MAX_CHAR_NAME_CHARS} characters)")
+        if name_filter is not None and len(name_filter) > MAX_FILTER_CHARS:
+            raise ToolError(f"name_filter too long (max {MAX_FILTER_CHARS} characters)")
         deps = await holder.get()
         ctx = await _resolve_account(deps, "my_characters", section)
         if isinstance(ctx, dict):
@@ -401,6 +409,8 @@ def register_gw2account_tools(mcp: FastMCP, holder: DepsHolder) -> None:
             raise ToolError(f"kind must be one of {sorted(UNLOCK_PATHS)}")
         if check_ids is not None and len(check_ids) > MAX_IDS:
             raise ToolError(f"check_ids accepts at most {MAX_IDS} ids")
+        if name_filter is not None and len(name_filter) > MAX_FILTER_CHARS:
+            raise ToolError(f"name_filter too long (max {MAX_FILTER_CHARS} characters)")
         deps = await holder.get()
         ctx = await _resolve_account(deps, "my_unlocks", kind)
         if isinstance(ctx, dict):

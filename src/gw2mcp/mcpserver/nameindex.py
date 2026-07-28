@@ -24,6 +24,16 @@ _CONCURRENCY = 5
 _ENDPOINTS = {"item": "/items", "skill": "/skills"}
 
 
+def escape_like(term: str) -> str:
+    """Neutralize LIKE metacharacters so user text matches literally.
+
+    Without this, a bare '%' or '_' in a name search would behave as a
+    wildcard against the whole table rather than as literal text — reused
+    by poi_index.py for the same reason.
+    """
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class NameIndexRepo:
     def __init__(self, pool: asyncpg.Pool, http: httpx.AsyncClient, settings: Settings) -> None:
         self._pool = pool
@@ -42,16 +52,19 @@ class NameIndexRepo:
 
     async def lookup(self, kind: str, name: str, limit: int = 10) -> list[dict]:
         needle = name.strip().lower()
+        pattern = escape_like(needle)
         rows = await self._pool.fetch(
             "select entity_id, name from name_index"
             " where kind = $1 and name_lower = $2"
             " union all"
             " (select entity_id, name from name_index"
-            "  where kind = $1 and name_lower like '%' || $2 || '%' and name_lower <> $2"
-            "  order by length(name_lower) limit $3)"
-            " limit $3",
+            "  where kind = $1 and name_lower like '%' || $3 || '%' escape '\\'"
+            "   and name_lower <> $2"
+            "  order by length(name_lower) limit $4)"
+            " limit $4",
             kind,
             needle,
+            pattern,
             limit,
         )
         return [{"id": r["entity_id"], "name": r["name"]} for r in rows]

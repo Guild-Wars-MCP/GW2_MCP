@@ -12,6 +12,8 @@ from gw2mcp.mcpserver.gw2api_client import Gw2ApiError
 
 T = TypeVar("T")
 
+MAX_NAME_CHARS = 100
+
 
 async def _guard(coro: Awaitable[T]) -> T:
     try:
@@ -29,6 +31,8 @@ def register_gw2api_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         the local name index is still being built — use the wiki instead or
         retry with a numeric id. Follow up with get_item / get_item_prices.
         """
+        if len(name) > MAX_NAME_CHARS:
+            raise ToolError(f"name too long (max {MAX_NAME_CHARS} characters)")
         deps = await holder.get()
         return await _guard(deps.gw2.search_by_name("item", name))
 
@@ -52,6 +56,8 @@ def register_gw2api_tools(mcp: FastMCP, holder: DepsHolder) -> None:
     @mcp.tool
     async def search_skills(name: str) -> dict:
         """Find GW2 skill ids by (partial) skill name. Same shape as search_items."""
+        if len(name) > MAX_NAME_CHARS:
+            raise ToolError(f"name too long (max {MAX_NAME_CHARS} characters)")
         deps = await holder.get()
         return await _guard(deps.gw2.search_by_name("skill", name))
 
@@ -74,6 +80,8 @@ def register_gw2api_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         being built or refreshed for the current game build — partial matches
         are included; retry shortly for full coverage.
         """
+        if len(name) > MAX_NAME_CHARS:
+            raise ToolError(f"name too long (max {MAX_NAME_CHARS} characters)")
         deps = await holder.get()
         return await _guard(deps.gw2.search_waypoints(name))
 
