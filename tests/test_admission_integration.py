@@ -160,11 +160,14 @@ async def test_one_person_cannot_race_mcp_tool_limit():
             if isinstance(r, Exception):
                 assert isinstance(r, ToolError), r  # only rate-limit denials, no real errors
         succeeded = [r for r in results if not isinstance(r, Exception)]
-        assert len(succeeded) <= 10
+        # Deterministic under the advisory lock, not just an upper bound: a
+        # regression where admit() denies everything (or the count query
+        # breaks so every call rate-limits) must fail this test, not pass it.
+        assert len(succeeded) == 10
         count = await pool.fetchval(
             "select count(*) from mcp_tool_calls where person_id = $1", pid
         )
-        assert count <= 10
+        assert count == 10
     finally:
         await pool.execute("delete from mcp_tool_calls where person_id = $1", pid)
         await pool.close()
