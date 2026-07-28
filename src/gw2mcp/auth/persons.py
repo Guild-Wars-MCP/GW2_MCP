@@ -123,3 +123,21 @@ async def has_discord_link(pool, person_id: str) -> bool:
         uuid.UUID(person_id),
     )
     return row is not None
+
+
+async def delete_person_data(pool, person_id: str) -> bool:
+    """Full account-data deletion (credible-challenge C2). One transaction:
+    traces are anonymized in place (cost rows must survive for the monthly
+    budget sum); tool-call telemetry is deleted; the person row goes last so
+    identities cascade. Idempotent -- a second call deletes nothing."""
+    pid = uuid.UUID(person_id)
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                "update run_traces set person_id = null, user_id = null,"
+                " guild_id = null, question = '[deleted]' where person_id = $1",
+                pid,
+            )
+            await conn.execute("delete from mcp_tool_calls where person_id = $1", pid)
+            status = await conn.execute("delete from persons where person_id = $1", pid)
+            return status == "DELETE 1"

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import contextlib
 import uuid
+from decimal import Decimal
 
 import asyncpg
 
 from gw2mcp.auth.persons import (
     LinkOutcome,
     PersonRow,
+    delete_person_data,
     get_by_workos_id,
     get_gw2_key,
     get_or_create_by_workos_id,
@@ -133,21 +135,33 @@ async def test_get_gw2_key_missing_person_or_key():
 
 
 class StatefulFakePool:
-    """Dict-backed fake modeling `persons` and `identities` well enough to
-    exercise unlink_discord's real post-state. Unlike FakePool above (which
+    """Dict-backed fake modeling `persons`, `identities`, `run_traces`, and
+    `mcp_tool_calls` well enough to exercise unlink_discord's and
+    delete_person_data's real post-state. Unlike FakePool above (which
     replays a scripted list of rows), this one actually holds state across
     calls — matched against the exact SQL strings persons.py issues — so a
     test can act, then separately query, and see the fake's memory of prior
     calls.
+
+    `acquire()`/`transaction()` mirror test_gating.py's FakeConn/FakePool
+    shape (pool.acquire() and conn.transaction() are both async context
+    managers, and this fake plays both roles at once). `calls` records every
+    fetchrow/execute (query, args) in issue order so a test can assert
+    statement ordering *within* a transaction, not just end state.
     """
 
     def __init__(
         self,
         persons: dict[str, bytes | None] | None = None,
         identities: dict[str, str] | None = None,
+        run_traces: list[dict] | None = None,
+        mcp_tool_calls: list[dict] | None = None,
     ):
         self._persons = dict(persons or {})  # person_id (str) -> ciphertext | None
         self._identities = dict(identities or {})  # discord external_id -> person_id (str)
+        self._run_traces = [dict(row) for row in (run_traces or [])]
+        self._mcp_tool_calls = [dict(row) for row in (mcp_tool_calls or [])]
+        self.calls: list[tuple[str, tuple]] = []
 
     def transaction(self):
         return contextlib.nullcontext()
@@ -157,6 +171,7 @@ class StatefulFakePool:
         yield self
 
     async def fetchrow(self, query, *args):
+        self.calls.append((query, args))
         if "select gw2_api_key_ciphertext as ciphertext from persons where person_id" in query:
             (person_id,) = args
             pid = str(person_id)
@@ -175,6 +190,7 @@ class StatefulFakePool:
         raise AssertionError(f"StatefulFakePool: unhandled fetchrow query: {query!r}")
 
     async def execute(self, query, *args):
+        self.calls.append((query, args))
         if "update persons set gw2_api_key_ciphertext" in query:
             person_id, ciphertext = args
             self._persons[str(person_id)] = ciphertext
@@ -185,6 +201,38 @@ class StatefulFakePool:
                 del self._identities[external_id]
                 return "DELETE 1"
             return "DELETE 0"
+        if "update run_traces set person_id = null" in query:
+            (person_id,) = args
+            pid = str(person_id)
+            matched = 0
+            for row in self._run_traces:
+                if row.get("person_id") == pid:
+                    row["person_id"] = None
+                    row["user_id"] = None
+                    row["guild_id"] = None
+                    row["question"] = "[deleted]"
+                    matched += 1
+            return f"UPDATE {matched}"
+        if "delete from mcp_tool_calls where person_id" in query:
+            (person_id,) = args
+            pid = str(person_id)
+            before = len(self._mcp_tool_calls)
+            self._mcp_tool_calls = [
+                row for row in self._mcp_tool_calls if row.get("person_id") != pid
+            ]
+            return f"DELETE {before - len(self._mcp_tool_calls)}"
+        if "delete from persons where person_id" in query:
+            (person_id,) = args
+            pid = str(person_id)
+            if pid not in self._persons:
+                return "DELETE 0"
+            del self._persons[pid]
+            # Mirror migration 20260724000000 line 20's `on delete cascade`
+            # FK: deleting a persons row drops its identities rows too.
+            self._identities = {
+                ext_id: owner for ext_id, owner in self._identities.items() if owner != pid
+            }
+            return "DELETE 1"
         raise AssertionError(f"StatefulFakePool: unhandled execute query: {query!r}")
 
 
@@ -228,3 +276,104 @@ async def test_unlink_discord_does_not_touch_other_users_rows():
     assert await has_discord_link(pool, person_a) is True
     assert await get_gw2_key(pool, person_a) == b"ciphertext-a"
     assert await get_gw2_key(pool, person_b) == b"ciphertext-b"
+
+
+def _seeded_pool_for_deletion() -> tuple[StatefulFakePool, str, str]:
+    """Two persons, each with a discord identity, a stored key, a run_traces
+    row, and a mcp_tool_calls row — enough surface area to prove
+    delete_person_data clears exactly one person's data and nothing else's."""
+    person_a = str(uuid.uuid4())
+    person_b = str(uuid.uuid4())
+    pool = StatefulFakePool(
+        persons={person_a: b"key-a", person_b: b"key-b"},
+        identities={"discord-a": person_a, "discord-b": person_b},
+        run_traces=[
+            {
+                "person_id": person_a,
+                "user_id": "user-a",
+                "guild_id": "guild-a",
+                "question": "how do I craft an ascended trinket?",
+                "cost_usd": Decimal("0.042000"),
+            },
+            {
+                "person_id": person_b,
+                "user_id": "user-b",
+                "guild_id": "guild-b",
+                "question": "what's the price of a mystic clover?",
+                "cost_usd": Decimal("0.017500"),
+            },
+        ],
+        mcp_tool_calls=[
+            {"person_id": person_a, "tool": "my_wallet"},
+            {"person_id": person_b, "tool": "my_bank"},
+        ],
+    )
+    return pool, person_a, person_b
+
+
+async def test_delete_person_data_anonymizes_traces_but_preserves_cost():
+    pool, person_a, _ = _seeded_pool_for_deletion()
+
+    assert await delete_person_data(pool, person_a) is True
+
+    trace_a = pool._run_traces[0]
+    assert trace_a["person_id"] is None
+    assert trace_a["user_id"] is None
+    assert trace_a["guild_id"] is None
+    assert trace_a["question"] == "[deleted]"
+    assert trace_a["cost_usd"] == Decimal("0.042000")  # budget sum stays accurate
+
+
+async def test_delete_person_data_deletes_tool_call_telemetry():
+    pool, person_a, _ = _seeded_pool_for_deletion()
+
+    await delete_person_data(pool, person_a)
+
+    assert not any(row["person_id"] == person_a for row in pool._mcp_tool_calls)
+
+
+async def test_delete_person_data_deletes_person_and_cascades_identities():
+    pool, person_a, _ = _seeded_pool_for_deletion()
+
+    await delete_person_data(pool, person_a)
+
+    assert person_a not in pool._persons
+    assert "discord-a" not in pool._identities
+
+
+async def test_delete_person_data_second_call_is_idempotent():
+    pool, person_a, _ = _seeded_pool_for_deletion()
+
+    assert await delete_person_data(pool, person_a) is True
+    assert await delete_person_data(pool, person_a) is False
+
+
+async def test_delete_person_data_does_not_touch_other_persons_rows():
+    pool, person_a, person_b = _seeded_pool_for_deletion()
+
+    await delete_person_data(pool, person_a)
+
+    trace_b = pool._run_traces[1]
+    assert trace_b["person_id"] == person_b
+    assert trace_b["user_id"] == "user-b"
+    assert trace_b["guild_id"] == "guild-b"
+    assert trace_b["question"] == "what's the price of a mystic clover?"
+    assert trace_b["cost_usd"] == Decimal("0.017500")
+    assert any(row["person_id"] == person_b for row in pool._mcp_tool_calls)
+    assert person_b in pool._persons
+    assert pool._identities["discord-b"] == person_b
+
+
+async def test_delete_person_data_orders_anonymize_then_tool_calls_then_person_last():
+    """Cascade must not fire before anonymization/deletion of dependents is
+    decided — delete_person_data deletes the person row last within its
+    transaction (persons.py's delete_person_data docstring)."""
+    pool, person_a, _ = _seeded_pool_for_deletion()
+
+    await delete_person_data(pool, person_a)
+
+    queries = [query for query, _ in pool.calls]
+    assert len(queries) == 3
+    assert "update run_traces set person_id = null" in queries[0]
+    assert "delete from mcp_tool_calls where person_id" in queries[1]
+    assert "delete from persons where person_id" in queries[2]

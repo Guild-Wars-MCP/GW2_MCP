@@ -102,9 +102,9 @@ this project's intended access boundary, not yet a database-enforced one.
 ## Deletion behavior
 
 **Per-person deletion (`/account` delete) is designed but not yet built** —
-it lands in Task 11 of the security-hardening plan, on top of a
-`persons.delete_person_data(pool, person_id)` helper from Task 10. As
-designed:
+it lands in Task 11 of the security-hardening plan, on top of the
+`persons.delete_person_data(pool, person_id)` helper, implemented in Task 10.
+As implemented:
 
 - The person's `run_traces` rows are **anonymized in place**, not deleted:
   `person_id`, `user_id`, and `guild_id` are nulled and the question text is
