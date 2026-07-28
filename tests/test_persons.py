@@ -146,7 +146,7 @@ class StatefulFakePool:
     `acquire()`/`transaction()` mirror test_gating.py's FakeConn/FakePool
     shape (pool.acquire() and conn.transaction() are both async context
     managers, and this fake plays both roles at once). `calls` records every
-    fetchrow/execute (query, args) in issue order so a test can assert
+    fetchrow/fetch/execute (query, args) in issue order so a test can assert
     statement ordering *within* a transaction, not just end state.
     """
 
@@ -189,6 +189,18 @@ class StatefulFakePool:
             return {"one": 1} if pid in self._identities.values() else None
         raise AssertionError(f"StatefulFakePool: unhandled fetchrow query: {query!r}")
 
+    async def fetch(self, query, *args):
+        self.calls.append((query, args))
+        if "select external_id from identities where provider = 'discord' and person_id" in query:
+            (person_id,) = args
+            pid = str(person_id)
+            return [
+                {"external_id": ext_id}
+                for ext_id, owner in self._identities.items()
+                if owner == pid
+            ]
+        raise AssertionError(f"StatefulFakePool: unhandled fetch query: {query!r}")
+
     async def execute(self, query, *args):
         self.calls.append((query, args))
         if "update persons set gw2_api_key_ciphertext" in query:
@@ -201,7 +213,18 @@ class StatefulFakePool:
                 del self._identities[external_id]
                 return "DELETE 1"
             return "DELETE 0"
-        if "update run_traces set person_id = null" in query:
+        if "update run_traces set person_id = null" in query and "user_id = any(" in query:
+            (discord_ids,) = args
+            matched = 0
+            for row in self._run_traces:
+                if row.get("person_id") is None and row.get("user_id") in discord_ids:
+                    row["person_id"] = None
+                    row["user_id"] = None
+                    row["guild_id"] = None
+                    row["question"] = "[deleted]"
+                    matched += 1
+            return f"UPDATE {matched}"
+        if "update run_traces set person_id = null" in query and "where person_id = $1" in query:
             (person_id,) = args
             pid = str(person_id)
             matched = 0
@@ -279,28 +302,47 @@ async def test_unlink_discord_does_not_touch_other_users_rows():
 
 
 def _seeded_pool_for_deletion() -> tuple[StatefulFakePool, str, str]:
-    """Two persons, each with a discord identity, a stored key, a run_traces
-    row, and a mcp_tool_calls row — enough surface area to prove
-    delete_person_data clears exactly one person's data and nothing else's."""
+    """Two persons, each with a discord identity, a stored key, a post-link
+    run_traces row, and a mcp_tool_calls row -- plus two pre-link run_traces
+    rows (person_id null, keyed only by Discord user_id -- migration
+    20260724000000 line 26: "unlinked/pre-auth rows stay null"): one written
+    before person_a linked their Discord account (same discord-a snowflake
+    as user_id), one from a wholly separate, never-linked anonymous Discord
+    user. Enough surface area to prove delete_person_data reaches pre-link
+    rows tied to the linked Discord id and nothing else's data."""
     person_a = str(uuid.uuid4())
     person_b = str(uuid.uuid4())
     pool = StatefulFakePool(
         persons={person_a: b"key-a", person_b: b"key-b"},
         identities={"discord-a": person_a, "discord-b": person_b},
         run_traces=[
-            {
+            {  # index 0: person_a, already linked when this trace was written
                 "person_id": person_a,
                 "user_id": "user-a",
                 "guild_id": "guild-a",
                 "question": "how do I craft an ascended trinket?",
                 "cost_usd": Decimal("0.042000"),
             },
-            {
+            {  # index 1: person_b, already linked
                 "person_id": person_b,
                 "user_id": "user-b",
                 "guild_id": "guild-b",
                 "question": "what's the price of a mystic clover?",
                 "cost_usd": Decimal("0.017500"),
+            },
+            {  # index 2: pre-link, written before "discord-a" linked to person_a
+                "person_id": None,
+                "user_id": "discord-a",
+                "guild_id": "guild-a",
+                "question": "what's the going rate for a legendary insight?",
+                "cost_usd": Decimal("0.005000"),
+            },
+            {  # index 3: pre-link, unrelated Discord user never linked to anyone
+                "person_id": None,
+                "user_id": "discord-anonymous",
+                "guild_id": "guild-c",
+                "question": "how much does an armor box cost?",
+                "cost_usd": Decimal("0.003000"),
             },
         ],
         mcp_tool_calls=[
@@ -322,6 +364,38 @@ async def test_delete_person_data_anonymizes_traces_but_preserves_cost():
     assert trace_a["guild_id"] is None
     assert trace_a["question"] == "[deleted]"
     assert trace_a["cost_usd"] == Decimal("0.042000")  # budget sum stays accurate
+
+
+async def test_delete_person_data_anonymizes_prelink_trace_by_linked_discord_id():
+    """A trace written before person_a linked "discord-a" (person_id null,
+    user_id = the discord snowflake later linked to this person) IS
+    anonymized -- delete_person_data must not stop at person_id-keyed rows."""
+    pool, person_a, _ = _seeded_pool_for_deletion()
+
+    assert await delete_person_data(pool, person_a) is True
+
+    prelink_trace = pool._run_traces[2]
+    assert prelink_trace["person_id"] is None
+    assert prelink_trace["user_id"] is None
+    assert prelink_trace["guild_id"] is None
+    assert prelink_trace["question"] == "[deleted]"
+    assert prelink_trace["cost_usd"] == Decimal("0.005000")
+
+
+async def test_delete_person_data_does_not_touch_unrelated_anonymous_trace():
+    """A pre-link trace from a Discord user never linked to person_a (or
+    anyone) is out of reach -- there is no stored association to find it
+    by -- and must survive untouched."""
+    pool, person_a, _ = _seeded_pool_for_deletion()
+
+    await delete_person_data(pool, person_a)
+
+    unrelated_trace = pool._run_traces[3]
+    assert unrelated_trace["person_id"] is None
+    assert unrelated_trace["user_id"] == "discord-anonymous"
+    assert unrelated_trace["guild_id"] == "guild-c"
+    assert unrelated_trace["question"] == "how much does an armor box cost?"
+    assert unrelated_trace["cost_usd"] == Decimal("0.003000")
 
 
 async def test_delete_person_data_deletes_tool_call_telemetry():
@@ -364,16 +438,25 @@ async def test_delete_person_data_does_not_touch_other_persons_rows():
     assert pool._identities["discord-b"] == person_b
 
 
-async def test_delete_person_data_orders_anonymize_then_tool_calls_then_person_last():
-    """Cascade must not fire before anonymization/deletion of dependents is
-    decided — delete_person_data deletes the person row last within its
-    transaction (persons.py's delete_person_data docstring)."""
+async def test_delete_person_data_orders_capture_then_anonymize_then_cleanup_then_person_last():
+    """Cascade must not fire before the linked Discord id is captured and
+    anonymization/deletion of dependents is decided -- delete_person_data
+    captures first (the persons DELETE would cascade identities away),
+    anonymizes both person-keyed and pre-link traces, deletes tool-call
+    telemetry, then deletes the person row last within its transaction."""
     pool, person_a, _ = _seeded_pool_for_deletion()
 
     await delete_person_data(pool, person_a)
 
     queries = [query for query, _ in pool.calls]
-    assert len(queries) == 3
-    assert "update run_traces set person_id = null" in queries[0]
-    assert "delete from mcp_tool_calls where person_id" in queries[1]
-    assert "delete from persons where person_id" in queries[2]
+    assert len(queries) == 5
+    assert (
+        "select external_id from identities where provider = 'discord'"
+        " and person_id" in queries[0]
+    )
+    assert "update run_traces set person_id = null" in queries[1]
+    assert "where person_id = $1" in queries[1]
+    assert "update run_traces set person_id = null" in queries[2]
+    assert "user_id = any(" in queries[2]
+    assert "delete from mcp_tool_calls where person_id" in queries[3]
+    assert "delete from persons where person_id" in queries[4]

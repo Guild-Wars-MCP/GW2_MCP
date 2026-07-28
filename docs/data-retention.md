@@ -109,7 +109,12 @@ As implemented:
 - The person's `run_traces` rows are **anonymized in place**, not deleted:
   `person_id`, `user_id`, and `guild_id` are nulled and the question text is
   replaced with a placeholder, but `cost_usd` is left untouched so the
-  monthly budget sum stays accurate.
+  monthly budget sum stays accurate. This reaches both rows already keyed by
+  `person_id` and pre-link rows (`person_id` null, written before the
+  account existed) that carry the person's linked Discord id as `user_id`;
+  traces from other Discord accounts the same person may have used, but
+  never linked, are out of reach — there is no stored association to find
+  them by.
 - The person's `mcp_tool_calls` rows are deleted outright.
 - The `persons` row is deleted last, so the `identities` foreign key
   (`on delete cascade`) removes their linked Discord/WorkOS identity rows

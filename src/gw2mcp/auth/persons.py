@@ -127,16 +127,35 @@ async def has_discord_link(pool, person_id: str) -> bool:
 
 async def delete_person_data(pool, person_id: str) -> bool:
     """Full account-data deletion (credible-challenge C2). One transaction:
-    traces are anonymized in place (cost rows must survive for the monthly
-    budget sum); tool-call telemetry is deleted; the person row goes last so
-    identities cascade. Idempotent -- a second call deletes nothing."""
+    captures the person's linked Discord id(s) first (the persons DELETE
+    below cascades identities away); anonymizes run_traces rows in place --
+    both rows already keyed by person_id and pre-link rows (person_id null,
+    written before the account existed -- migration 20260724000000 line 26)
+    that carry that Discord id as user_id -- leaving cost_usd untouched so
+    the monthly budget sum stays accurate; deletes tool-call telemetry; the
+    person row goes last so identities cascade. Idempotent -- a second call
+    deletes nothing. Traces from OTHER Discord accounts this person may have
+    used, but never linked, are out of reach -- there is no stored
+    association to find them by."""
     pid = uuid.UUID(person_id)
     async with pool.acquire() as conn:
         async with conn.transaction():
+            discord_rows = await conn.fetch(
+                "select external_id from identities where provider = 'discord'"
+                " and person_id = $1",
+                pid,
+            )
+            discord_ids = [row["external_id"] for row in discord_rows]
             await conn.execute(
                 "update run_traces set person_id = null, user_id = null,"
                 " guild_id = null, question = '[deleted]' where person_id = $1",
                 pid,
+            )
+            await conn.execute(
+                "update run_traces set person_id = null, user_id = null,"
+                " guild_id = null, question = '[deleted]' where person_id is null"
+                " and user_id = any($1::text[])",
+                discord_ids,
             )
             await conn.execute("delete from mcp_tool_calls where person_id = $1", pid)
             status = await conn.execute("delete from persons where person_id = $1", pid)
