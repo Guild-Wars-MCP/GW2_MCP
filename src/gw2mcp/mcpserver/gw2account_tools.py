@@ -109,7 +109,7 @@ class AccountCtx:
 
 def _account_action(settings: Settings, msg: str) -> str:
     base = settings.public_base_url.rstrip("/") if settings.public_base_url else ""
-    url = f"{base}/account" if base else "the /account page (or Discord /setkey)"
+    url = f"{base}/account" if base else "the /account page"
     return f"{msg} at {url}. Never ask the user to paste the key into chat."
 
 

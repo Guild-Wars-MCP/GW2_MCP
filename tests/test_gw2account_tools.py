@@ -38,6 +38,15 @@ def test_registry_covers_every_operation():
             assert "account" in alt  # baseline everywhere
 
 
+def test_account_action_fallback_omits_retired_setkey(settings):
+    # public_base_url unset (the settings fixture's default) is exactly the
+    # condition under which /setkey itself replies LINK_NOT_CONFIGURED — the
+    # fallback text here must not point users at a dead end.
+    action = gat._account_action(settings, "Ask the user to store a GW2 API key")
+    assert "/account" in action
+    assert "/setkey" not in action
+
+
 class FakeKeyPool:
     """persons.get_gw2_key / get_or_create_by_workos_id surface."""
 
