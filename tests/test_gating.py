@@ -31,18 +31,29 @@ def row_under_limits(
 
 
 class FakeConn:
-    def __init__(self, row, fail=False):
+    """Records every fetchrow AND execute into one ordered `calls` log, so
+    tests can assert relative ordering (lock before read before insert), not
+    just that a call happened somewhere."""
+
+    def __init__(self, row, fail=False, fail_execute=False):
         self._row = row
         self._fail = fail
-        self.executed: list[tuple[str, tuple]] = []
+        self._fail_execute = fail_execute
+        self.calls: list[tuple[str, tuple]] = []
 
     async def fetchrow(self, sql, *args):
+        self.calls.append((sql, args))
         if self._fail:
             raise ConnectionError("boom")
         return self._row
 
     async def execute(self, sql, *args):
-        self.executed.append((sql, args))
+        self.calls.append((sql, args))
+        # Only the reservation INSERT fails — the advisory-lock statement
+        # (also an execute()) must still succeed so the failure under test is
+        # specifically the write that fail-closed is meant to catch.
+        if self._fail_execute and "insert into budget_ledger" in sql:
+            raise ConnectionError("execute boom")
         return "INSERT 0 1"
 
     def transaction(self):
@@ -54,8 +65,8 @@ class FakeConn:
 
 
 class FakePool:
-    def __init__(self, row, fail=False):
-        self.conn = FakeConn(row, fail)
+    def __init__(self, row, fail=False, fail_execute=False):
+        self.conn = FakeConn(row, fail, fail_execute)
 
     def acquire(self):
         @contextlib.asynccontextmanager
@@ -164,8 +175,15 @@ async def test_allow_inserts_reservation_and_returns_id(settings):
     result = await AdmissionGate(settings).check(pool, "u1", None)
     assert result.verdict is Verdict.ALLOW
     assert result.reservation_id is not None
-    inserts = [e for e in pool.conn.executed if "insert into budget_ledger" in e[0]]
+    inserts = [c for c in pool.conn.calls if "insert into budget_ledger" in c[0]]
     assert len(inserts) == 1
+    insert_args = inserts[0][1]
+    # Pin the inserted row to the returned reservation, and the reserved
+    # amount to settings.budget_reserve_usd — if either drifts, ledger.settle
+    # would silently no-op (missing-row settle is a designed no-op) and every
+    # run would flat-count budget_reserve_usd instead of its real cost.
+    assert result.reservation_id == str(insert_args[0])
+    assert insert_args[1] == settings.budget_reserve_usd
 
 
 async def test_denied_inserts_no_reservation(settings):
@@ -174,10 +192,24 @@ async def test_denied_inserts_no_reservation(settings):
     result = await AdmissionGate(settings).check(pool, "u1", None)
     assert result.verdict is Verdict.BUDGET_EXCEEDED
     assert result.reservation_id is None
-    assert not [e for e in pool.conn.executed if "budget_ledger" in e[0]]
+    assert not [c for c in pool.conn.calls if "insert into budget_ledger" in c[0]]
 
 
 async def test_advisory_lock_taken_before_read(settings):
     pool = FakePool(row_under_limits())
     await AdmissionGate(settings).check(pool, "u1", None)
-    assert any("pg_advisory_xact_lock" in e[0] for e in pool.conn.executed)
+    calls = pool.conn.calls
+    lock_idx = next(i for i, c in enumerate(calls) if "pg_advisory_xact_lock" in c[0])
+    read_idx = next(i for i, c in enumerate(calls) if "with person as" in c[0])
+    insert_idx = next(i for i, c in enumerate(calls) if "insert into budget_ledger" in c[0])
+    assert lock_idx < read_idx < insert_idx
+
+
+async def test_reservation_insert_failure_fails_closed(settings):
+    # The docstring/comment claim "admission requires a successful WRITE" —
+    # a failing reservation INSERT (after a successful read) must still fail
+    # closed, not fall back to ALLOW-without-a-reservation.
+    pool = FakePool(row_under_limits(), fail_execute=True)
+    result = await AdmissionGate(settings).check(pool, "u1", None)
+    assert result.verdict is Verdict.UNAVAILABLE
+    assert result.reservation_id is None

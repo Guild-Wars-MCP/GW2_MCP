@@ -101,9 +101,10 @@ class BotDeps:
     # process; the HTTP branch has none, and the invalidation call is a no-op.
     client_factory: Callable[[], AgentMcpClient]
     # One lock per user id, created on demand: serializes a single user's own
-    # concurrent /ask calls so one spammer can't race the gate's
-    # read-then-decide window (cross-user bursts remain possible; accepted
-    # for alpha).
+    # concurrent /ask calls purely for UX (one answer, and one set of
+    # progress edits, in flight per user at a time). Admission correctness —
+    # including cross-user budget races — comes from gating.check()'s
+    # DB-level advisory lock (see gating.py), not from this lock.
     user_locks: defaultdict[str, asyncio.Lock] = field(
         default_factory=lambda: defaultdict(asyncio.Lock)
     )
