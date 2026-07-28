@@ -57,6 +57,14 @@ class FakePersonsPool:
 
     async def fetchrow(self, query, *args):
         if "insert into persons" in query:
+            if self.deleted:
+                # get_or_create_by_workos_id must never be the lookup on the
+                # delete route — that would resurrect a person row for an
+                # already-deleted account. See test_delete_confirmed_is_idempotent.
+                raise AssertionError(
+                    "route must not recreate a deleted person via "
+                    "get_or_create_by_workos_id"
+                )
             return {"person_id": self.PERSON_ID, "tier": "linked"}
         if "select person_id, tier from persons where workos_user_id" in query:
             if self.deleted:
