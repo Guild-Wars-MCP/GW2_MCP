@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hmac
+
 from gw2mcp.auth.linktoken import sign_token, verify_token
 
 KEY = "test-signing-key"
@@ -41,6 +43,18 @@ def test_garbage_rejected():
     assert verify_token(KEY, "link", "", now=0.0) is None
     assert verify_token(KEY, "link", "not-a-token", now=0.0) is None
     assert verify_token(KEY, "link", "a.b.c.d", now=0.0) is None
+
+
+def test_oversized_token_rejected_without_hmac_work(monkeypatch):
+    """Credible-challenge C7: a token past the length bound must be rejected
+    by the precheck alone — proven by making any HMAC work fail the test."""
+
+    def boom(*args, **kwargs):
+        raise AssertionError("hmac.compare_digest must not run for oversized tokens")
+
+    monkeypatch.setattr(hmac, "compare_digest", boom)
+    huge = "x" * 5000
+    assert verify_token(KEY, "link", huge, now=0.0) is None
 
 
 def test_non_dict_data_rejected():

@@ -34,6 +34,11 @@ def sign_token(key: str, purpose: str, data: dict, *, now: float, ttl_s: float) 
 
 
 def verify_token(key: str, purpose: str, token: str, *, now: float) -> dict | None:
+    # Credible-challenge C7 (web-layer bounds): reject absurdly long tokens
+    # before any HMAC work — an attacker-controlled length must never reach
+    # hmac.compare_digest.
+    if not token or len(token) > 4096:
+        return None
     try:
         payload, sig = token.rsplit(".", 1)
         if not hmac.compare_digest(sig, _sig(key, payload)):

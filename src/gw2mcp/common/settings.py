@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     # MCP transport: unset -> in-memory server in the same process
     mcp_server_url: str = ""
     mcp_http_port: int = 8720
+    # Credible-challenge C7: cap request bodies at the ASGI layer before
+    # FastMCP buffers/parses them (see mcpserver/bodylimit.py).
+    http_max_body_bytes: int = 262_144
 
     # Discord adapter (spec §6.5)
     discord_token: str = ""

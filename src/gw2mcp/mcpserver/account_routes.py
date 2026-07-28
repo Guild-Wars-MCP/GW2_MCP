@@ -240,6 +240,7 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
         if (
             data is None
             or not code
+            or len(code) > 2048
             or not nonce
             or not hmac.compare_digest(
                 webutil.nonce_hash(nonce), str(data.get("nh") or "")
@@ -312,6 +313,15 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
             if not key:
                 return _simple(
                     "No key entered", "Enter a key, or use the Clear button.", 400
+                )
+            if len(key) > 100:
+                # Same copy as a tokeninfo-rejected key — no oracle that would
+                # let a caller distinguish "too long" from "invalid" and no
+                # HTTP call made with an unbounded key.
+                return _simple(
+                    "Key rejected",
+                    "That key was rejected by the GW2 API — check for typos.",
+                    400,
                 )
             info = await _tokeninfo(deps.http, key)
             if info is None:

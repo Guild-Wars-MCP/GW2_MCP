@@ -202,6 +202,26 @@ async def test_callback_expired_state_400(client):
     assert resp.status_code == 400
 
 
+async def test_callback_oversized_code_400_no_exchange_call(client, monkeypatch):
+    """Credible-challenge C7: an over-length `code` must be rejected by the
+    length bound alone, before the WorkOS code-exchange HTTP call."""
+    called = []
+
+    async def fake_exchange(http, s, code):
+        called.append(code)
+        raise AssertionError("exchange_code must not be called for an oversized code")
+
+    monkeypatch.setattr(account_routes, "exchange_code", fake_exchange)
+    resp = await client.get("/account", follow_redirects=False)
+    from urllib.parse import parse_qs, urlparse
+
+    state = parse_qs(urlparse(resp.headers["location"]).query)["state"][0]
+    oversized_code = "x" * 3000
+    cb = await client.get(f"/account/callback?state={state}&code={oversized_code}")
+    assert cb.status_code == 400
+    assert called == []
+
+
 async def test_page_db_failure_503(client):
     await _login(client)  # server_deps.pool is None here → load fails closed
     page = await client.get("/account")
@@ -283,6 +303,26 @@ async def test_save_rejected_key_400_nothing_stored(client, pool):
     assert resp.status_code == 400
     assert "rejected" in resp.text
     assert "typo-key" not in resp.text  # never echo the key
+    assert not pool.keys.get("k")
+
+
+async def test_save_oversized_key_rejected_same_copy_no_tokeninfo_call(client, pool):
+    """Credible-challenge C7: an over-length key must get the same 'Key
+    rejected' copy as a real tokeninfo rejection (no oracle distinguishing
+    too-long from invalid), and must never reach the GW2 API."""
+    csrf = await _login_and_get_csrf(client, pool)
+    with respx.mock:
+        route = respx.get(TOKENINFO).mock(
+            return_value=httpx.Response(200, json=TOKENINFO_JSON)
+        )
+        resp = await client.post(
+            "/account/key",
+            data={"csrf": csrf, "action": "save", "key": "A" * 200},
+        )
+    assert resp.status_code == 400
+    assert "rejected" in resp.text
+    assert "check for typos" in resp.text
+    assert route.call_count == 0
     assert not pool.keys.get("k")
 
 
