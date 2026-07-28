@@ -224,6 +224,13 @@ cost, latency) and a queryable row to the `run_traces` table in Postgres —
 the table the Discord adapter's rate limits and budget kill-switch aggregate
 over (`src/gw2mcp/agent/gating.py`).
 
+**Retention:** a scheduled sweeper (`src/gw2mcp/common/retention.py`, every
+6h by default) prunes `run_traces`/`logs/runs.jsonl` after 90 days,
+`mcp_tool_calls` after 7 days, and `budget_ledger` rows older than the
+previous calendar month; `cache_entries` expire per-row on their own TTL.
+See [`docs/data-retention.md`](docs/data-retention.md) for the full policy,
+including what's collected, the access boundary, and deletion behavior.
+
 ## Politeness & attribution
 
 - Wiki requests carry a descriptive User-Agent and are limited to ≤ 2 req/s.
