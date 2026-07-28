@@ -1,5 +1,8 @@
 -- Credible-challenge C4/C5: encode isolation in the schema instead of relying
 -- on platform defaults. Safe on fresh rebuilds and existing installations.
+-- Hard dependency: 20260727000000_budget_ledger.sql must already be applied
+-- (budget_ledger is one of the tables the RLS/policy loop and Data API
+-- revokes below act on, and must exist first).
 
 -- 1. Least-privilege runtime role (password set by the operator:
 --    alter role gw2mcp_app password '...'; see docs/deployment.md).
@@ -45,9 +48,33 @@ begin
   end loop;
 end $$;
 revoke create on schema public from public;
+-- The per-role revokes above are not enough: schema public's ACL still
+-- carries the PUBLIC grant (=U/pg_database_owner) that Postgres installs by
+-- default, which confers USAGE on every role regardless of what was revoked
+-- from anon/authenticated individually. A per-role REVOKE cannot remove a
+-- privilege a role holds only by virtue of being (implicitly) PUBLIC — the
+-- PUBLIC pseudo-role's own grant has to be revoked directly, or
+-- has_schema_privilege('anon', 'public', 'USAGE') stays true. gw2mcp_app,
+-- postgres, and service_role are unaffected: they keep USAGE via their own
+-- explicit grants (gw2mcp_app's grant above; postgres is superuser;
+-- service_role has its own Supabase-managed grant), none of which route
+-- through PUBLIC.
+-- Side effect: this also strips the PUBLIC-derived USAGE that authenticator,
+-- supabase_auth_admin, and supabase_storage_admin were otherwise only
+-- getting the same way. Verified harmless on this stack: GoTrue and Storage
+-- operate against their own auth/storage schemas with a pinned search_path
+-- and never touch public.* — if that ever changes, they will need their own
+-- explicit grant added here.
+revoke usage on schema public from public;
 
--- 4. Length constraints as defense in depth (app enforces first; truncate
---    any legacy rows so the constraints validate).
+-- 4. Length constraints as defense in depth (app enforces first). Legacy
+--    rows in run_traces/mcp_tool_calls are truncated below so the new
+--    constraints validate against them. identities.external_id and
+--    persons.workos_user_id are deliberately NOT truncated: silently
+--    rewriting an identity key would corrupt the login/link mapping between
+--    a person and their external account, so if a legacy value ever exceeds
+--    the bound the ALTER TABLE below must fail loudly and get fixed by
+--    hand, not get silently mangled.
 update run_traces set question = left(question, 2000) where char_length(question) > 2000;
 update run_traces set error = left(error, 500) where char_length(error) > 500;
 update mcp_tool_calls set tool = left(tool, 128) where char_length(tool) > 128;
