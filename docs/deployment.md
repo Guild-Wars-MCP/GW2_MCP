@@ -236,13 +236,18 @@ Recommended proxy responsibilities:
   client_max_body_size 256k;
   ```
 
-  This mirrors the app-level limit **planned** for Task 18 of the
-  security-hardening plan (`http_max_body_bytes`, default `262_144` bytes =
-  256 KiB, enforced by a small ASGI middleware
-  (`src/gw2mcp/mcpserver/bodylimit.py`) wrapping the app in
-  `src/gw2mcp/mcpserver/__main__.py`). As of this writing that middleware
-  does not exist yet in the code — the nginx value above is chosen to match
-  it once it lands, so the two layers agree.
+  This mirrors the app-level cap shipped in Task 18 of the
+  security-hardening plan: `Settings.http_max_body_bytes` (default
+  `262_144` bytes = 256 KiB), enforced by `BodyLimitMiddleware`
+  (`src/gw2mcp/mcpserver/bodylimit.py`). It's wired in via FastMCP's own
+  supported `middleware=` hook — `src/gw2mcp/mcpserver/__main__.py` passes
+  `middleware=[Middleware(BodyLimitMiddleware, max_bytes=...)]` into
+  `server.run(transport="http", ...)`, rather than hand-wrapping the ASGI
+  app returned by `http_app()`. It rejects a request whose declared
+  `Content-Length` exceeds the cap before reading any body, and aborts a
+  chunked/streamed body the instant the running total crosses the cap
+  mid-request. The nginx value above is chosen to match the app-level
+  default so the two layers agree.
 - Standard forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`) if you
   want the app to see real client IPs/scheme — the app does not currently
   read either, so this is optional today.

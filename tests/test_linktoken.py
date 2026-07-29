@@ -47,14 +47,30 @@ def test_garbage_rejected():
 
 def test_oversized_token_rejected_without_hmac_work(monkeypatch):
     """Credible-challenge C7: a token past the length bound must be rejected
-    by the precheck alone — proven by making any HMAC work fail the test."""
+    by the precheck alone, before any HMAC comparison.
 
-    def boom(*args, **kwargs):
-        raise AssertionError("hmac.compare_digest must not run for oversized tokens")
+    Two things a naive version of this test gets wrong, both of which would
+    let it pass even with the precheck deleted:
+      - a token with no "." (e.g. bare "x" * 5000) never reaches
+        hmac.compare_digest at all — token.rsplit(".", 1) raises ValueError
+        first, which verify_token's own `except Exception: return None`
+        turns into the same observable result;
+      - a monkeypatched replacement that *raises* to signal "don't call me"
+        gets swallowed by that same broad `except Exception`, so the
+        assertion never actually fires.
+    Recording calls in a list (rather than raising) and asserting the list
+    is empty sidesteps both: the token must contain a "." so rsplit
+    succeeds, and a swallowed call still shows up in `calls`."""
+    calls: list[tuple[object, ...]] = []
 
-    monkeypatch.setattr(hmac, "compare_digest", boom)
-    huge = "x" * 5000
+    def spy(*args, **kwargs):
+        calls.append(args)
+        return False
+
+    monkeypatch.setattr(hmac, "compare_digest", spy)
+    huge = "x" * 5000 + "." + "y" * 44
     assert verify_token(KEY, "link", huge, now=0.0) is None
+    assert calls == []
 
 
 def test_non_dict_data_rejected():
