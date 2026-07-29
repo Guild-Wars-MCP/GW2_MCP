@@ -48,6 +48,7 @@ _TIMEOUT_TEXT = (
     "Sorry — I couldn't finish researching that within my time limit. "
     "Try a more specific question, or check the wiki directly."
 )
+
 _WRAPUP_NOTE = (
     "You have reached the tool-call limit for this question. Using only the "
     "information already gathered above, either answer the question now (with "
