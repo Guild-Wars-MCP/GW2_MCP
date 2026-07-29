@@ -202,7 +202,14 @@ class AgentCore:
     async def _execute_tools(
         self, executor: AgentToolExecutor, tool_calls: list[ToolCall], deadline: float
     ) -> list | None:
-        """Run one round's tool calls concurrently, bounded by the wall clock.
+        """Run one round's tool calls concurrently, bounded by the wall clock
+        and by max_tool_calls_per_round.
+
+        Only the first `cap` calls are actually dispatched; every extra call
+        still gets a result (an is_error one, via executor.over_budget_result)
+        instead of being dropped — a model that fans out more tool_use blocks
+        than the cap in a single turn must not corrupt provider history with
+        a tool_use lacking a matching result.
 
         Returns None on deadline breach (the run's history then ends with a
         dangling tool call, which is fine — no further LLM call is made on the
@@ -212,13 +219,16 @@ class AgentCore:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None
+        cap = self._settings.max_tool_calls_per_round
+        capped, extra = tool_calls[:cap], tool_calls[cap:]
         try:
-            return await asyncio.wait_for(
-                asyncio.gather(*(executor.execute(tc) for tc in tool_calls)),
+            results = await asyncio.wait_for(
+                asyncio.gather(*(executor.execute(tc) for tc in capped)),
                 timeout=remaining,
             )
         except asyncio.TimeoutError:
             return None
+        return results + [executor.over_budget_result(tc, cap) for tc in extra]
 
     async def _llm_call(
         self,

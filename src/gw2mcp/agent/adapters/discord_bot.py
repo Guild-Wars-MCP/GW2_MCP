@@ -256,7 +256,9 @@ class GW2Bot(discord.Client):
     def _register_commands(self) -> None:
         @self.tree.command(name="gw2", description="Ask a Guild Wars 2 question")
         @app_commands.describe(question="Your GW2 question")
-        async def ask(interaction: discord.Interaction, question: str) -> None:
+        async def ask(
+            interaction: discord.Interaction, question: app_commands.Range[str, 1, 500]
+        ) -> None:
             await handle_ask(interaction, question, self._deps)
 
         @self.tree.command(name="about", description="About this bot")

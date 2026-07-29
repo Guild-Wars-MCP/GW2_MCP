@@ -13,7 +13,7 @@ import respx
 from gw2mcp.agent import tracelog
 from gw2mcp.agent.core import AgentCore
 from gw2mcp.agent.mcp_client import AgentMcpClient
-from gw2mcp.agent.types import RunTrace
+from gw2mcp.agent.types import LLMResponse, RunTrace, ToolCall, Usage
 from gw2mcp.mcpserver.app import create_server
 
 from conftest import FakeProvider, llm_refusal, llm_text, llm_tool_use
@@ -219,6 +219,82 @@ async def test_tool_failure_becomes_is_error_result(settings, server_deps):
     assert answer.trace.tool_calls[0].is_error
     assert "couldn't find" in answer.text
     assert answer.trace.error is None  # tool failure degrades the run, never crashes it
+
+
+class FakeMcpClient:
+    """Duck-typed AgentMcpClient stand-in (async context manager +
+    list_tool_schemas + call_tool) that counts dispatched call_tool
+    invocations instead of hitting the real in-memory server — lets the
+    per-round fan-out cap test assert directly on how many tool calls the
+    executor actually ran, independent of any particular tool's behavior."""
+
+    def __init__(self) -> None:
+        self.call_count = 0
+
+    async def __aenter__(self) -> "FakeMcpClient":
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        return None
+
+    async def list_tool_schemas(self) -> list[dict]:
+        return []
+
+    async def call_tool(self, name, arguments, person_id=None) -> str:
+        self.call_count += 1
+        return json.dumps({"ok": True})
+
+
+def _llm_multi_tool_use(n: int, name: str = "wiki_get_page") -> LLMResponse:
+    """An LLMResponse that fans out `n` tool_use blocks in a single round —
+    the shape a model produces when it over-requests past the per-round cap."""
+    calls = [ToolCall(id=f"tu_{i}", name=name, arguments={"title": f"Page {i}"}) for i in range(n)]
+    return LLMResponse(
+        stop_reason="tool_use",
+        text="",
+        tool_calls=calls,
+        usage=Usage(1000, 200),
+        raw_message={"role": "assistant", "content": f"<opaque tool_use x{n}>"},
+    )
+
+
+async def test_round_tool_call_cap_executes_only_cap_calls(settings):
+    """Task 19: a model that requests more tool calls than
+    max_tool_calls_per_round in one round must not corrupt provider history.
+    Only the first `cap` calls are dispatched, but every requested call still
+    gets exactly one ToolResult — the extras are is_error results naming the
+    round budget instead of silently missing entries."""
+    requested = 12
+    cap = settings.max_tool_calls_per_round
+    assert cap == 8
+    provider = FakeProvider(
+        [_llm_multi_tool_use(requested), llm_text("Done. <sources>[]</sources>")]
+    )
+    fake_client = FakeMcpClient()
+
+    core = AgentCore(settings, lambda: fake_client, provider=provider)
+    try:
+        answer = await core.ask("give me lots of pages")
+    finally:
+        await core.aclose()
+
+    # Only the first `cap` calls actually reached the MCP client.
+    assert fake_client.call_count == cap
+
+    # Provider history stays valid: exactly one result per requested call.
+    second_history = provider.sent_histories[1]
+    tool_results = [m for m in second_history if m.get("role") == "tool_result"]
+    assert len(tool_results) == requested
+
+    extra_results = tool_results[cap:]
+    assert len(extra_results) == requested - cap
+    assert all(r["is_error"] for r in extra_results)
+    assert all("round" in r["content"] and "budget" in r["content"] for r in extra_results)
+
+    # The trace records every requested call too, cap-respecting ones and all.
+    trace = answer.trace
+    assert len(trace.tool_calls) == requested
+    assert [t.is_error for t in trace.tool_calls] == [False] * cap + [True] * (requested - cap)
 
 
 def test_unpriced_model_refuses_to_start(settings, server_deps):

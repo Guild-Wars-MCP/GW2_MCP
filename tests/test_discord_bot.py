@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import uuid
 
+import discord
+
 from gw2mcp.agent.adapters import discord_bot
 from gw2mcp.agent.adapters.discord_bot import (
     BotDeps,
@@ -209,6 +211,42 @@ def _configured(settings):
     settings.public_base_url = "https://gw2.example.com"
     settings.link_signing_key = "sk"
     return settings
+
+
+def test_gw2_command_question_is_length_bounded():
+    """Task 19: /gw2's `question` parameter must be declared
+    app_commands.Range[str, 1, 500] so discord.py enforces the bound
+    client- and gateway-side (before handle_ask ever runs). This file
+    otherwise tests handlers against duck-typed fakes with no discord.py
+    objects at all — but a length bound is metadata discord.py's Range
+    transformer attaches only once a command is actually registered on a
+    real CommandTree, so there's no fake-object way to observe it.
+
+    GW2Bot._register_commands is called unbound against a bare stand-in
+    exposing just the .tree/._deps it touches, rather than constructing a
+    full GW2Bot: GW2Bot.__init__ builds the real in-memory MCP server via
+    build_client_factory (which calls get_settings(), reading real
+    environment/.env config) — heavier and less hermetic than this test
+    needs just to inspect one parameter's registered bounds.
+    """
+    client = discord.Client(intents=discord.Intents.default())
+
+    class _BotStub:
+        pass
+
+    stub = _BotStub()
+    stub.tree = discord_bot.GW2CommandTree(client)
+    stub._deps = None  # never touched at registration time, only inside handlers
+    discord_bot.GW2Bot._register_commands(stub)
+
+    command = stub.tree.get_command("gw2")
+    assert command is not None
+    (question_param,) = command.parameters
+
+    assert question_param.name == "question"
+    assert question_param.type is discord.AppCommandOptionType.string
+    assert question_param.min_value == 1
+    assert question_param.max_value == 500
 
 
 async def test_ask_defers_ephemeral_and_answers(settings):

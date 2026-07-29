@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     model_id: str = "claude-sonnet-5"
     max_tokens: int = 16_000
     max_tool_rounds: int = 8
+    # Hard fan-out cap per round: a model that requests more tool calls than
+    # this in one turn only gets the first `max_tool_calls_per_round`
+    # executed; every extra request still gets an is_error ToolResult (never
+    # a silently dropped one) so the provider's history stays valid.
+    max_tool_calls_per_round: int = 8
     answer_timeout_s: float = 60.0
     # "adaptive" | "off". Anthropic-only; other providers ignore it. Opus 4.7+
     # runs WITHOUT thinking when the parameter is omitted (unlike Sonnet 5,
