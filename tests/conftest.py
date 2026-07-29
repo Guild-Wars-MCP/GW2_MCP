@@ -50,6 +50,9 @@ class FakeProvider:
     def user_message(self, text: str):
         return {"role": "user", "content": text}
 
+    def assistant_message(self, text: str):
+        return {"role": "assistant", "content": text}
+
     def tool_result_messages(self, results: list[ToolResult]) -> list:
         return [
             {

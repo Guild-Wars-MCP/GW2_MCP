@@ -36,6 +36,9 @@ class OpenAICompatProvider:
     def user_message(self, text: str) -> Any:
         return {"role": "user", "content": text}
 
+    def assistant_message(self, text: str) -> Any:
+        return {"role": "assistant", "content": text}
+
     def tool_result_messages(self, results: list[ToolResult]) -> list[Any]:
         # No is_error flag on the wire; failures are already encoded in the
         # content as {"error": ...} JSON by AgentToolExecutor.

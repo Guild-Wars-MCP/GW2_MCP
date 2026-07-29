@@ -23,6 +23,11 @@ class LLMProvider(Protocol):
         """Build a plain user turn in this provider's native history shape."""
         ...
 
+    def assistant_message(self, text: str) -> Any:
+        """Build a plain-text assistant turn (used to replay prior-session
+        answers; no tool blocks, no thinking state)."""
+        ...
+
     def tool_result_messages(self, results: list[ToolResult]) -> list[Any]:
         """Build the history entries for one round's tool outputs."""
         ...

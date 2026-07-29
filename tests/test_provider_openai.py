@@ -150,3 +150,11 @@ async def test_native_history_round_trip(openai_settings):
         "content": '{"ok": 1}',
     }
     assert second.text == "answer"
+
+
+def test_assistant_message_is_plain_text_turn(settings):
+    provider = OpenAIProvider(settings, client=object())
+    assert provider.assistant_message("prior answer") == {
+        "role": "assistant",
+        "content": "prior answer",
+    }
