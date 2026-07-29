@@ -266,6 +266,15 @@ badly-chosen timeout would convert a rare stall into routine spurious denials.
 (Related known ceiling: the global budget lock serializes admission even for
 requests that will be rate-limit denied — an accepted alpha scaling limit.)
 
+Because `check()` holds a **pooled connection** for the entire time it waits
+on `pg_advisory_xact_lock`, a stalled lock holder does not just stall
+admissions — it ties up a connection from the same pool the Discord adapter
+uses for everything else. `discord_db_pool_size` defaults to `5`
+(`common/settings.py:80`), a small shared pool: `/link`, `/whoami`,
+`/unlink`, and trace writes all acquire from it too, so a handful of hung
+admission transactions is enough to starve those unrelated commands, not
+merely delay new admissions.
+
 ### R9. Process-local in-memory account cache
 
 Private GW2 account responses are cached in memory per process
@@ -333,6 +342,30 @@ are development artifacts, not production telemetry.
   statement sets it explicitly.
 - Migrations use `create table if not exists`, which cannot detect schema drift.
 
+### R13. `delete_person_data` can race an in-flight agent run
+
+A run admitted **before** a user's `/account` delete completes can still be
+in flight when the delete finishes, and will write a **fresh** `run_traces`
+row for that person **after** the delete — `agent/core.py:294-300` persists
+the trace at the *end* of the run, not the beginning, and
+`run_traces.person_id` has no foreign key (R12) to catch a write for a
+person that was just erased. That fresh row carries the person's
+`person_id`, Discord `user_id`, `guild_id`, and the full question text. The
+same race applies to `person_gate.admit`'s `mcp_tool_calls` INSERT
+(`mcpserver/person_gate.py:51-55`), which can land after
+`delete_person_data` has already anonymized that person's earlier rows. The
+window is bounded by `answer_timeout_s` (default 60s) — the longest an
+already-admitted run can still be executing.
+
+*Mitigation:* the exposure is bounded to at most one straggling row per
+delete (the race window opens only once, at the moment of deletion, not
+repeatedly), and that row ages out with the standard 90-day `run_traces`
+sweep like any other trace. *Why accepted:* closing this fully would
+require either a deletion tombstone consulted by every future trace/
+tool-call write for that person, or a write-time existence check on every
+`run_traces`/`mcp_tool_calls` insert — both add synchronization cost to the
+hot request path to shrink a race that already self-heals within 90 days.
+
 ---
 
 ## Compliance disclaimer
@@ -343,8 +376,8 @@ engineering measures taken on a hobby project; they have not been audited,
 there is no data-processing agreement, no breach-notification process, no
 formal data-subject-request procedure, and no backup-retention guarantee. The
 `/account` deletion flow is a best-effort product feature, not a legal
-compliance mechanism — and, as R2/R3/R9/R10 document, it does not reach every
-copy of every datum.
+compliance mechanism — and, as R2/R3/R9/R10/R13 document, it does not reach
+every copy of every datum.
 
 Do not deploy this for anyone whose data carries a regulatory obligation.
 

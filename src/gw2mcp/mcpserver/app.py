@@ -73,8 +73,9 @@ def create_server(
     # process-wide retention sweeper — see mcp_client.py. The stdio/HTTP
     # gw2mcp-server entrypoint keeps the default True.
     holder = DepsHolder(deps, start_sweeper=start_sweeper)
-    # In-process callers — the Discord bot's /setkey — use this to invalidate
-    # per-person account caches after a key change.
+    # Exposed on the server object for introspection (e.g. tests asserting
+    # sweeper config). Not used by /setkey any more — that Discord path was
+    # retired in favor of /account (commit d40922c).
     mcp._gw2mcp_deps_holder = holder
     register_wiki_tools(mcp, holder)
     register_gw2api_tools(mcp, holder)

@@ -22,8 +22,8 @@ Baseline reviewed: `c9466d0`. Work delivered on branch
 | C2 | Revocation does not match the user promise | **Confirmed — mitigated** |
 | C3 | No data-retention or deletion boundary | **Confirmed — mitigated** |
 | C3-a | `mcp_tool_calls` stores tool *arguments* | **Rejected — false** |
-| C4 | DB isolation is not encoded in migrations | **Confirmed — mitigated** |
-| C5 | Runtime depends on a superuser | **Confirmed — mitigated** |
+| C4 | DB isolation is not encoded in migrations | **Mitigated — pending migration apply** |
+| C5 | Runtime depends on a superuser | **Mitigated — pending migration apply** |
 | C6 | `/setkey` stores an unvalidated secret | **Confirmed — mitigated** (retired) |
 | C6-a | `/setkey` copy claimed end-to-end encryption | **Rejected — no such claim existed** |
 | C7 | Untrusted inputs are unbounded | **Confirmed — mitigated** |
@@ -429,14 +429,19 @@ unbounded.
 | Tool calls per round | 8 | `agent/core.py:222-231`, `toolcall.py:77` |
 | `LIKE` metacharacters | escaped | `nameindex.escape_like` |
 | Trace question / error | 2000 / 500 | `agent/core.py` |
-| DB-level | `CHECK` constraints | `20260727010000_harden_privileges.sql` |
+| DB-level | `CHECK` constraints | `20260727010000_harden_privileges.sql` (created, pending migration apply — see §Handoff) |
 
 Bounds are checked **before** any upstream HTTP or DB work, and errors are
 generic — attacker-controlled values are never reflected into responses or
 logs. Over-budget tool calls still receive an `is_error` result each, so
-provider history stays consistent. `escape_like` also closes a pre-existing
-btree-overflow path: bounded, escaped input can no longer exceed
-`cache_entries`' index row limit.
+provider history stays consistent. `MAX_QUERY_CHARS = 300`
+(`wiki_tools.py:17`) also closes a pre-existing btree-overflow path: it
+bounds the wiki query/title *before* it becomes the `cache_entries` cache
+key (`wiki_client.py:96,124`), so the key can no longer exceed
+`cache_entries`' index row limit. `escape_like` is unrelated to this control
+— it is used only for `nameindex`/`poi_index` `LIKE` patterns, never touches
+`cache_entries`, and escaping *lengthens* input, so it could not be what
+bounds anything.
 
 **Files changed.** `src/gw2mcp/mcpserver/bodylimit.py` (new),
 `src/gw2mcp/mcpserver/__main__.py`, `wiki_tools.py`, `gw2api_tools.py`,
@@ -681,6 +686,13 @@ uv run pytest -q -m integration
 Expect 9 passed, 0 skipped. Anything else is a real failure — investigate
 before deploying.
 
+> This step **wipes the `budget_ledger` backfill** that step 1's migration
+> just created: `test_admission_integration.py`'s setup/teardown runs
+> `delete from budget_ledger` blanket-clearing the table before and after
+> each test. Harmless on a dev database with no real spend history to
+> preserve, but do not treat a populated `budget_ledger` as still intact
+> after running this suite.
+
 **3. Run the Supabase advisors** (check `supabase db advisors --help` first;
 syntax moves between CLI versions):
 
@@ -714,6 +726,15 @@ alter role gw2mcp_app password '<strong-password>';
 
 Then point production `DATABASE_URL` at `gw2mcp_app` (not `postgres`) and set
 `APP_ENV=production` to arm the superuser guard. See `docs/deployment.md`.
+
+**6. Operator smoke test.** Every body-limit probe in the test suite runs the
+ASGI app in-process (`httpx.AsyncClient(transport=ASGITransport(...))` or
+equivalent) — none of them exercise the real network stack. Before relying on
+the 256 KiB body cap in production, **send one oversized POST through the
+actual running `uvicorn` server** (not in-process) and confirm it is rejected
+with `413` rather than being buffered, timed out, or accepted. This closes the
+gap noted in C7's residual risk: "real uvicorn/h11 chunked-buffering behavior
+was only probed in-process, never against a live uvicorn."
 
 ### Two cautions
 

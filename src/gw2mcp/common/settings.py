@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -131,6 +132,37 @@ class Settings(BaseSettings):
     # Consumed by the Task 7 retention sweeper, not by this module directly.
     trace_retention_days: int = 90
     retention_sweep_interval_s: float = 21600.0
+
+    # These ceilings mirror the `CHECK` constraints on `run_traces.question`
+    # and `run_traces.error` in
+    # `supabase/migrations/20260727010000_harden_privileges.sql`. Widening
+    # either config value past what the DB will accept would make
+    # `persist_run_trace` silently swallow the resulting insert failure
+    # (`agent/tracelog.py:62-64`) — and since that insert is what the
+    # run_traces-based rate limits count, those runs would also stop counting
+    # toward them. Reject the config at startup instead of failing silently
+    # per-row at runtime.
+    @field_validator("trace_question_max_chars")
+    @classmethod
+    def _trace_question_max_chars_within_db_check(cls, v: int) -> int:
+        if v > 2000:
+            raise ValueError(
+                "trace_question_max_chars must be <= 2000 to match the "
+                "run_traces.question CHECK constraint "
+                "(20260727010000_harden_privileges.sql)"
+            )
+        return v
+
+    @field_validator("trace_error_max_chars")
+    @classmethod
+    def _trace_error_max_chars_within_db_check(cls, v: int) -> int:
+        if v > 500:
+            raise ValueError(
+                "trace_error_max_chars must be <= 500 to match the "
+                "run_traces.error CHECK constraint "
+                "(20260727010000_harden_privileges.sql)"
+            )
+        return v
 
 
 @lru_cache

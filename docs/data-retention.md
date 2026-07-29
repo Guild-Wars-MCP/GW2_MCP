@@ -91,13 +91,14 @@ Supabase Data API's `anon`/`authenticated` roles or enable row-level
 security on these tables — a legacy or misconfigured Supabase project could
 still expose them through the auto-generated REST API even though the
 application itself never uses it. Closing that gap is the subject of a
-forthcoming migration (Task 13 of the security-hardening plan,
-`supabase/migrations/20260727010000_harden_privileges.sql`, not yet created
-or applied at the time of writing): it enables RLS on every table listed
-above with a policy scoped to a new least-privilege `gw2mcp_app` runtime
-role, and revokes `anon`/`authenticated` grants outright. Until that
-migration is applied, treat "direct Postgres + local filesystem only" as
-this project's intended access boundary, not yet a database-enforced one.
+migration (Task 13 of the security-hardening plan,
+`supabase/migrations/20260727010000_harden_privileges.sql`, created at
+commit `a9968e8` but not yet applied to the dev database at the time of
+writing): it enables RLS on every table listed above with a policy scoped
+to a new least-privilege `gw2mcp_app` runtime role, and revokes
+`anon`/`authenticated` grants outright. Until that migration is applied,
+treat "direct Postgres + local filesystem only" as this project's intended
+access boundary, not yet a database-enforced one.
 
 ## Deletion behavior
 
