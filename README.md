@@ -227,8 +227,10 @@ uv run pytest            # fully offline: respx-mocked HTTP, in-memory MCP, fake
 
 Every run writes one JSON line to `logs/runs.jsonl` (every tool call, tokens,
 cost, latency) and a queryable row to the `run_traces` table in Postgres —
-the table the Discord adapter's rate limits and budget kill-switch aggregate
-over (`src/gw2mcp/agent/gating.py`).
+the table the Discord adapter's rate limits count over. The monthly budget
+kill-switch aggregates over `budget_ledger` instead, so admission reserves
+capacity atomically rather than reading a stale sum
+(`src/gw2mcp/agent/gating.py`).
 
 **Retention:** a scheduled sweeper (`src/gw2mcp/common/retention.py`, every
 6h by default) prunes `run_traces`/`logs/runs.jsonl` after 90 days,
@@ -246,6 +248,24 @@ password set for that role, and a decision on the Supabase Data API. See
 runtime role's exact privileges, Data API guidance, a residual `service_role`
 risk, a portability caveat for hosted projects, reverse-proxy setup, and the
 process model for scaling.
+
+## Security
+
+[`docs/threat-model.md`](docs/threat-model.md) covers the trust boundaries
+(Discord, browser, MCP client, Postgres, external APIs), the protected assets,
+the attackers each control is aimed at, and — importantly — the **accepted
+residual risks**, including what the `/account` delete flow does *not* reach.
+
+[`docs/security-findings-2026-07-27.md`](docs/security-findings-2026-07-27.md)
+is the findings report from the 2026-07-27 hardening pass: one entry per
+reviewed hypothesis with status, evidence, files changed, verification, and
+residual risk — plus the two claims that turned out to be **false**, four
+issues the original review missed, and the exact verification commands and
+their real output.
+
+**No GDPR, CCPA, SOC 2, or HIPAA compliance is claimed.** See
+[`docs/data-retention.md`](docs/data-retention.md) for what is collected and
+for how long.
 
 ## Politeness & attribution
 
