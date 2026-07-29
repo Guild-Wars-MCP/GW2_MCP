@@ -90,6 +90,7 @@ def register_link_routes(mcp, holder: DepsHolder) -> None:
         if (
             data is None
             or not code
+            or len(code) > 2048
             or "nh" not in data
             or not nonce
             or not hmac.compare_digest(

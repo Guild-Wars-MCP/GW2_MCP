@@ -14,6 +14,8 @@ from gw2mcp.mcpserver.wiki_client import WikiError
 
 T = TypeVar("T")
 
+MAX_QUERY_CHARS = 300
+
 
 async def _guard(coro: Awaitable[T]) -> T:
     try:
@@ -31,6 +33,8 @@ def register_wiki_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         Use this first when you don't know the exact page title. Reformulate
         the query (official game terms, singular nouns) if results look off.
         """
+        if len(query) > MAX_QUERY_CHARS:
+            raise ToolError(f"query too long (max {MAX_QUERY_CHARS} characters)")
         deps = await holder.get()
         return await _guard(deps.wiki.search(query, min(max(limit, 1), 20)))
 
@@ -48,6 +52,8 @@ def register_wiki_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         is true, the page was cut at a size limit. Cite the returned url when
         you use facts from this page.
         """
+        if len(title) > MAX_QUERY_CHARS:
+            raise ToolError(f"title too long (max {MAX_QUERY_CHARS} characters)")
         deps = await holder.get()
         return await _guard(deps.wiki.get_page(title))
 
@@ -67,6 +73,8 @@ def register_wiki_tools(mcp: FastMCP, holder: DepsHolder) -> None:
         relay it verbatim so players can paste it into the game. If nothing
         matches, the error lists valid zone names to retry with.
         """
+        if len(query) > MAX_QUERY_CHARS:
+            raise ToolError(f"query too long (max {MAX_QUERY_CHARS} characters)")
         deps = await holder.get()
         data = await _guard(deps.wiki.event_timer_data())
         try:

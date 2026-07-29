@@ -38,6 +38,15 @@ def test_registry_covers_every_operation():
             assert "account" in alt  # baseline everywhere
 
 
+def test_account_action_fallback_omits_retired_setkey(settings):
+    # public_base_url unset (the settings fixture's default) is exactly the
+    # condition under which /setkey itself replies LINK_NOT_CONFIGURED — the
+    # fallback text here must not point users at a dead end.
+    action = gat._account_action(settings, "Ask the user to store a GW2 API key")
+    assert "/account" in action
+    assert "/setkey" not in action
+
+
 class FakeKeyPool:
     """persons.get_gw2_key / get_or_create_by_workos_id surface."""
 
@@ -398,3 +407,75 @@ async def test_account_data_never_hits_postgres_cache(tool_client, account_deps)
     for namespace, _key in account_deps.cache.store:
         assert not namespace.startswith("gw2_account"), "private data in shared cache"
         assert "/account" not in _key, "private data in shared cache"
+
+
+# --- Task 17: tool-argument bounds -----------------------------------------
+
+
+@respx.mock
+async def test_my_characters_name_over_limit_raises_before_http(tool_client):
+    """No respx route is registered: if the bound check didn't fire before
+    _resolve_account's tokeninfo call, the unmatched request would raise a
+    respx error instead of the clean, generic ToolError asserted here."""
+    with pytest.raises(Exception, match="too long"):
+        await tool_client.call_tool(
+            "my_characters",
+            {"section": "overview", "name": "n" * (gat.MAX_CHAR_NAME_CHARS + 1)},
+        )
+
+
+@respx.mock
+async def test_my_characters_name_at_limit_passes(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    name = "n" * gat.MAX_CHAR_NAME_CHARS
+    respx.get(f"{API}/characters/{name}/core").respond(
+        json={"name": name, "race": "Asura"}
+    )
+    result = await tool_client.call_tool(
+        "my_characters", {"section": "overview", "name": name}
+    )
+    assert result.data["character"]["race"] == "Asura"
+
+
+@respx.mock
+async def test_my_storage_name_filter_over_limit_raises_before_http(tool_client):
+    with pytest.raises(Exception, match="too long"):
+        await tool_client.call_tool(
+            "my_storage",
+            {"section": "materials", "name_filter": "f" * (gat.MAX_FILTER_CHARS + 1)},
+        )
+
+
+@respx.mock
+async def test_my_storage_name_filter_at_limit_passes(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/account/materials").respond(json=[])
+    result = await tool_client.call_tool(
+        "my_storage",
+        {"section": "materials", "name_filter": "f" * gat.MAX_FILTER_CHARS},
+    )
+    assert result.data["entries"] == []
+
+
+@respx.mock
+async def test_my_unlocks_name_filter_over_limit_raises_before_http(tool_client):
+    with pytest.raises(Exception, match="too long"):
+        await tool_client.call_tool(
+            "my_unlocks",
+            {"kind": "skins", "name_filter": "f" * (gat.MAX_FILTER_CHARS + 1)},
+        )
+
+
+@respx.mock
+async def test_my_unlocks_name_filter_at_limit_passes(tool_client):
+    respx.get(f"{API}/tokeninfo").respond(json=TOKENINFO_ALL)
+    respx.get(f"{API}/build").respond(json={"id": 155000})
+    respx.get(f"{API}/account/dyes").respond(json=[10])
+    respx.get(f"{API}/colors", params={"ids": "all"}).respond(
+        json=[{"id": 10, "name": "Sky"}]
+    )
+    result = await tool_client.call_tool(
+        "my_unlocks", {"kind": "dyes", "name_filter": "f" * gat.MAX_FILTER_CHARS}
+    )
+    assert result.data["kind"] == "dyes"

@@ -110,6 +110,25 @@ async def test_callback_renders_confirm_and_writes_nothing(client, monkeypatch):
     assert called == []  # callback must not write
 
 
+async def test_callback_oversized_code_400_no_exchange_call(client, monkeypatch):
+    """Credible-challenge C7: an over-length `code` must be rejected by the
+    length bound alone, before the WorkOS code-exchange HTTP call."""
+    from gw2mcp.mcpserver import link_routes
+
+    called = []
+
+    async def fake_exchange(http, s, code):
+        called.append(code)
+        raise AssertionError("exchange_code must not be called for an oversized code")
+
+    monkeypatch.setattr(link_routes, "exchange_code", fake_exchange)
+    state = await _start(client)
+    oversized_code = "x" * 3000
+    resp = await client.get(f"/link/callback?state={state}&code={oversized_code}")
+    assert resp.status_code == 400
+    assert called == []
+
+
 @respx.mock
 async def test_callback_without_nonce_cookie_400(client):
     """Login-CSRF: a valid state/code redeemed in a browser that didn't start

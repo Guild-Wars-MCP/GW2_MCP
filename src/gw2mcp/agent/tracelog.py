@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import os
 import uuid
 from pathlib import Path
 
@@ -25,7 +26,12 @@ def write_json_line(trace: RunTrace, path: str) -> None:
     record["output_tokens"] = trace.output_tokens
     file = Path(path)
     file.parent.mkdir(parents=True, exist_ok=True)
-    with file.open("a", encoding="utf-8") as fh:
+    # Owner-only from creation: this JSONL carries full question text and
+    # tool args (Challenge 3, data retention). os.open's mode only applies
+    # when the file doesn't already exist — an existing wider-permission
+    # file is left as-is rather than chmod'd here.
+    fd = os.open(str(file), os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, default=str) + "\n")
 
 

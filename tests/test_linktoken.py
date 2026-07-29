@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hmac
+
 from gw2mcp.auth.linktoken import sign_token, verify_token
 
 KEY = "test-signing-key"
@@ -41,6 +43,34 @@ def test_garbage_rejected():
     assert verify_token(KEY, "link", "", now=0.0) is None
     assert verify_token(KEY, "link", "not-a-token", now=0.0) is None
     assert verify_token(KEY, "link", "a.b.c.d", now=0.0) is None
+
+
+def test_oversized_token_rejected_without_hmac_work(monkeypatch):
+    """Credible-challenge C7: a token past the length bound must be rejected
+    by the precheck alone, before any HMAC comparison.
+
+    Two things a naive version of this test gets wrong, both of which would
+    let it pass even with the precheck deleted:
+      - a token with no "." (e.g. bare "x" * 5000) never reaches
+        hmac.compare_digest at all — token.rsplit(".", 1) raises ValueError
+        first, which verify_token's own `except Exception: return None`
+        turns into the same observable result;
+      - a monkeypatched replacement that *raises* to signal "don't call me"
+        gets swallowed by that same broad `except Exception`, so the
+        assertion never actually fires.
+    Recording calls in a list (rather than raising) and asserting the list
+    is empty sidesteps both: the token must contain a "." so rsplit
+    succeeds, and a swallowed call still shows up in `calls`."""
+    calls: list[tuple[object, ...]] = []
+
+    def spy(*args, **kwargs):
+        calls.append(args)
+        return False
+
+    monkeypatch.setattr(hmac, "compare_digest", spy)
+    huge = "x" * 5000 + "." + "y" * 44
+    assert verify_token(KEY, "link", huge, now=0.0) is None
+    assert calls == []
 
 
 def test_non_dict_data_rejected():

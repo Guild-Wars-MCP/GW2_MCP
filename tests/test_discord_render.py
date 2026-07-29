@@ -9,9 +9,6 @@ from gw2mcp.agent.adapters.discord_render import (
     DISCORD_MESSAGE_LIMIT,
     LINK_NOT_CONFIGURED,
     LINK_UNAVAILABLE,
-    SETKEY_CLEARED,
-    SETKEY_NOT_LINKED,
-    SETKEY_SAVED,
     UNLINK_DONE,
     UNLINK_NOT_LINKED,
     WHOAMI_UNLINKED,
@@ -21,6 +18,7 @@ from gw2mcp.agent.adapters.discord_render import (
     render_answer_chunks,
     render_progress,
     render_sources,
+    setkey_retired_message,
     whoami_message,
 )
 from gw2mcp.agent.gating import Verdict
@@ -250,12 +248,15 @@ def test_static_copy_is_nonempty_and_distinct():
         ALREADY_LINKED_TEXT,
         LINK_NOT_CONFIGURED,
         LINK_UNAVAILABLE,
-        SETKEY_CLEARED,
-        SETKEY_NOT_LINKED,
-        SETKEY_SAVED,
         UNLINK_DONE,
         UNLINK_NOT_LINKED,
         WHOAMI_UNLINKED,
     }
-    assert len(texts) == 9
+    assert len(texts) == 6
     assert all(t.strip() for t in texts)
+
+
+def test_setkey_retired_message_points_at_account_and_disclaims_processing():
+    msg = setkey_retired_message("https://gw2.example.com/account")
+    assert "https://gw2.example.com/account" in msg
+    assert "Discord never processes" in msg

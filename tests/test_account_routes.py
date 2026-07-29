@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
 
@@ -45,17 +46,30 @@ async def client(server_deps, account_settings):
 
 
 class FakePersonsPool:
-    """Just enough asyncpg.Pool surface for persons.* helpers."""
+    """Just enough asyncpg.Pool surface for persons.* helpers, including the
+    acquire()/transaction()/fetch() shape delete_person_data needs."""
+
+    PERSON_ID = "00000000-0000-0000-0000-000000000001"
 
     def __init__(self):
         self.keys: dict[str, bytes | None] = {}
+        self.deleted = False  # True once delete_person_data's DELETE actually hit
 
     async def fetchrow(self, query, *args):
         if "insert into persons" in query:
-            return {
-                "person_id": "00000000-0000-0000-0000-000000000001",
-                "tier": "linked",
-            }
+            if self.deleted:
+                # get_or_create_by_workos_id must never be the lookup on the
+                # delete route — that would resurrect a person row for an
+                # already-deleted account. See test_delete_confirmed_is_idempotent.
+                raise AssertionError(
+                    "route must not recreate a deleted person via "
+                    "get_or_create_by_workos_id"
+                )
+            return {"person_id": self.PERSON_ID, "tier": "linked"}
+        if "select person_id, tier from persons where workos_user_id" in query:
+            if self.deleted:
+                return None
+            return {"person_id": self.PERSON_ID, "tier": "linked"}
         if "gw2_api_key_ciphertext as ciphertext" in query:
             return {"ciphertext": self.keys.get("k")}
         if "gw2_api_key_ciphertext is not null" in query:
@@ -68,7 +82,29 @@ class FakePersonsPool:
         if "update persons set gw2_api_key_ciphertext" in query:
             self.keys["k"] = args[1]
             return "UPDATE 1"
+        if "update run_traces set person_id = null" in query:
+            return "UPDATE 0"  # no traces modeled; delete_person_data still runs
+        if "delete from mcp_tool_calls where person_id" in query:
+            return "DELETE 0"
+        if "delete from persons where person_id" in query:
+            if self.deleted:
+                return "DELETE 0"
+            self.deleted = True
+            self.keys["k"] = None
+            return "DELETE 1"
         raise AssertionError(f"unexpected query: {query}")
+
+    def transaction(self):
+        return contextlib.nullcontext()
+
+    @contextlib.asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    async def fetch(self, query, *args):
+        if "select external_id from identities where provider = 'discord'" in query:
+            return []  # no discord link modeled for these tests
+        raise AssertionError(f"unexpected fetch query: {query}")
 
 
 @pytest.fixture
@@ -166,6 +202,26 @@ async def test_callback_expired_state_400(client):
     assert resp.status_code == 400
 
 
+async def test_callback_oversized_code_400_no_exchange_call(client, monkeypatch):
+    """Credible-challenge C7: an over-length `code` must be rejected by the
+    length bound alone, before the WorkOS code-exchange HTTP call."""
+    called = []
+
+    async def fake_exchange(http, s, code):
+        called.append(code)
+        raise AssertionError("exchange_code must not be called for an oversized code")
+
+    monkeypatch.setattr(account_routes, "exchange_code", fake_exchange)
+    resp = await client.get("/account", follow_redirects=False)
+    from urllib.parse import parse_qs, urlparse
+
+    state = parse_qs(urlparse(resp.headers["location"]).query)["state"][0]
+    oversized_code = "x" * 3000
+    cb = await client.get(f"/account/callback?state={state}&code={oversized_code}")
+    assert cb.status_code == 400
+    assert called == []
+
+
 async def test_page_db_failure_503(client):
     await _login(client)  # server_deps.pool is None here → load fails closed
     page = await client.get("/account")
@@ -250,6 +306,26 @@ async def test_save_rejected_key_400_nothing_stored(client, pool):
     assert not pool.keys.get("k")
 
 
+async def test_save_oversized_key_rejected_same_copy_no_tokeninfo_call(client, pool):
+    """Credible-challenge C7: an over-length key must get the same 'Key
+    rejected' copy as a real tokeninfo rejection (no oracle distinguishing
+    too-long from invalid), and must never reach the GW2 API."""
+    csrf = await _login_and_get_csrf(client, pool)
+    with respx.mock:
+        route = respx.get(TOKENINFO).mock(
+            return_value=httpx.Response(200, json=TOKENINFO_JSON)
+        )
+        resp = await client.post(
+            "/account/key",
+            data={"csrf": csrf, "action": "save", "key": "A" * 200},
+        )
+    assert resp.status_code == 400
+    assert "rejected" in resp.text
+    assert "check for typos" in resp.text
+    assert route.call_count == 0
+    assert not pool.keys.get("k")
+
+
 async def test_save_tokeninfo_network_failure_503(client, pool):
     csrf = await _login_and_get_csrf(client, pool)
     with respx.mock:
@@ -320,6 +396,106 @@ async def test_xss_key_name_rendered_inert(client, pool):
     page = await client.get("/account")
     assert "<script>" not in page.text
     assert "&lt;script&gt;" in page.text
+
+
+async def test_account_page_shows_delete_form(client, pool):
+    await _login(client)
+    page = await client.get("/account")
+    assert "Delete account data" in page.text
+    assert "action='/account/delete'" in page.text
+    assert resp_has_csrf(page.text)
+
+
+async def test_delete_without_confirm_shows_confirmation_and_deletes_nothing(
+    client, pool
+):
+    csrf = await _login_and_get_csrf(client, pool)
+    resp = await client.post("/account/delete", data={"csrf": csrf})
+    assert resp.status_code == 200
+    assert "permanently delete" in resp.text
+    assert "name='confirm' value='yes'" in resp.text
+    assert pool.deleted is False
+
+
+async def test_delete_confirmed_deletes_and_invalidates_cache(
+    client, pool, gw2account_client
+):
+    csrf = await _login_and_get_csrf(client, pool)
+    # Seed a cache entry for this person so invalidate_person's effect is observable.
+    gw2account_client._cache.set((pool.PERSON_ID, "/tokeninfo", ()), {"x": 1}, 60.0)
+    resp = await client.post(
+        "/account/delete",
+        data={"csrf": csrf, "confirm": "yes"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 200
+    assert "deleted" in resp.text.lower()
+    assert pool.deleted is True
+    assert gw2account_client._cache.get((pool.PERSON_ID, "/tokeninfo", ())) is None
+    assert client.cookies.get(account_routes.SESSION_COOKIE) is None
+
+
+async def test_delete_confirmed_is_idempotent(client, pool):
+    csrf = await _login_and_get_csrf(client, pool)
+    session_cookie = client.cookies.get(account_routes.SESSION_COOKIE)
+    first = await client.post(
+        "/account/delete",
+        data={"csrf": csrf, "confirm": "yes"},
+        follow_redirects=False,
+    )
+    assert first.status_code == 200
+    assert pool.deleted is True
+    # The route cleared the session cookie on success; restore it (the signed
+    # token itself is still valid/unexpired) to prove a second confirmed POST
+    # against an already-deleted person is a harmless no-op, not an error.
+    client.cookies.set(account_routes.SESSION_COOKIE, session_cookie)
+    second = await client.post(
+        "/account/delete",
+        data={"csrf": csrf, "confirm": "yes"},
+        follow_redirects=False,
+    )
+    assert second.status_code == 200
+    assert "deleted" in second.text.lower()
+
+
+async def test_delete_post_without_session_400(client, pool):
+    resp = await client.post("/account/delete", data={"csrf": "x", "confirm": "yes"})
+    assert resp.status_code == 400
+    assert pool.deleted is False
+
+
+async def test_delete_post_missing_csrf_403(client, pool):
+    await _login_and_get_csrf(client, pool)
+    resp = await client.post("/account/delete", data={"confirm": "yes"})
+    assert resp.status_code == 403
+    assert pool.deleted is False
+
+
+async def test_delete_csrf_from_other_session_of_same_user_403(client, pool):
+    await _login_and_get_csrf(client, pool)
+    foreign = sign_token(
+        SIGN_KEY,
+        "account-csrf",
+        {"jti": "some-other-session"},
+        now=time.time(),
+        ttl_s=1800.0,
+    )
+    resp = await client.post(
+        "/account/delete", data={"csrf": foreign, "confirm": "yes"}
+    )
+    assert resp.status_code == 403
+    assert pool.deleted is False
+
+
+async def test_delete_post_bad_origin_403(client, pool):
+    csrf = await _login_and_get_csrf(client, pool)
+    resp = await client.post(
+        "/account/delete",
+        data={"csrf": csrf, "confirm": "yes"},
+        headers={"origin": "https://evil.example.com"},
+    )
+    assert resp.status_code == 403
+    assert pool.deleted is False
 
 
 class FakeAccessToken:

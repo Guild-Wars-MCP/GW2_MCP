@@ -162,6 +162,11 @@ def _account_html(
         f"{csrf_input}"
         "<button type='submit' name='action' value='clear'>Clear stored key</button></form>"
     )
+    parts.append(
+        "<hr><form method='post' action='/account/delete'>"
+        f"{csrf_input}"
+        "<button type='submit'>Delete account data</button></form>"
+    )
     return "".join(parts)
 
 
@@ -235,6 +240,7 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
         if (
             data is None
             or not code
+            or len(code) > 2048
             or not nonce
             or not hmac.compare_digest(
                 webutil.nonce_hash(nonce), str(data.get("nh") or "")
@@ -308,6 +314,15 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
                 return _simple(
                     "No key entered", "Enter a key, or use the Clear button.", 400
                 )
+            if len(key) > 100:
+                # Same copy as a tokeninfo-rejected key — no oracle that would
+                # let a caller distinguish "too long" from "invalid" and no
+                # HTTP call made with an unbounded key.
+                return _simple(
+                    "Key rejected",
+                    "That key was rejected by the GW2 API — check for typos.",
+                    400,
+                )
             info = await _tokeninfo(deps.http, key)
             if info is None:
                 return _simple(
@@ -326,6 +341,63 @@ def register_account_routes(mcp, holder: DepsHolder) -> None:
         except Exception:
             logger.exception("account key update failed")  # never logs the key or form
             return _simple(*_UNAVAILABLE, 503)
+
+    @mcp.custom_route("/account/delete", methods=["POST"])
+    async def account_delete(request: Request) -> Response:
+        deps = await holder.get()
+        s = deps.settings
+        if not webutil.origin_ok(request, s):
+            return _simple(
+                "Request rejected", "Please reload /account and try again.", 403
+            )
+        sess = _session(request, s)
+        if sess is None:
+            return _simple(*_EXPIRED, 400)
+        form = await request.form()
+        csrf = verify_token(
+            s.link_signing_key,
+            "account-csrf",
+            str(form.get("csrf", "")),
+            now=time.time(),
+        )
+        if csrf is None or csrf.get("jti") != sess["jti"]:
+            return _simple(
+                "Request rejected", "Please reload /account and try again.", 403
+            )
+        if str(form.get("confirm", "")) != "yes":
+            body = (
+                "<h2>Delete account data?</h2>"
+                "<p>This will permanently delete your stored GW2 API key, Discord "
+                "link, and account record, and anonymize your question history. "
+                "This cannot be undone.</p>"
+                "<p>Note: operator-side run logs keep a copy of your recent "
+                "questions for up to 90 days for abuse investigation and "
+                "debugging; this deletion does not remove that copy.</p>"
+                "<form method='post' action='/account/delete'>"
+                f"<input type='hidden' name='csrf' value='{html.escape(str(form.get('csrf', '')))}'>"
+                "<input type='hidden' name='confirm' value='yes'>"
+                "<button type='submit'>Yes, delete everything</button></form>"
+                "<p><a href='/account'>Cancel</a></p>"
+            )
+            return webutil.page(body)
+        try:
+            pool = deps.pool
+            if pool is None:
+                raise ConnectionError("no pool")
+            person = await persons.get_by_workos_id(pool, sess["workos_id"])
+            if person is not None:
+                await persons.delete_person_data(pool, person.person_id)
+                deps.gw2account.invalidate_person(person.person_id)
+        except Exception:
+            logger.exception("account deletion failed")  # never logs identifiers
+            return _simple(*_UNAVAILABLE, 503)
+        resp = _simple(
+            "Account data deleted",
+            "Your stored key, links, and account record are gone. "
+            "Signing in again will create a fresh, empty account.",
+        )
+        webutil.delete_cookie(resp, SESSION_COOKIE)
+        return resp
 
 
 def register_account_tool(mcp, holder: DepsHolder) -> None:

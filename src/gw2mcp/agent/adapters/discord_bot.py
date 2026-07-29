@@ -14,6 +14,7 @@ imports; this module is deliberately just wiring.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections import defaultdict
@@ -23,15 +24,13 @@ from typing import Callable
 import discord
 from discord import app_commands
 
+from gw2mcp.agent import ledger
 from gw2mcp.agent.adapters.discord_render import (
     ABOUT_TEXT,
     ALREADY_LINKED_TEXT,
     ERROR_TEXT,
     LINK_NOT_CONFIGURED,
     LINK_UNAVAILABLE,
-    SETKEY_CLEARED,
-    SETKEY_NOT_LINKED,
-    SETKEY_SAVED,
     UNLINK_DONE,
     UNLINK_NOT_LINKED,
     WHOAMI_UNLINKED,
@@ -39,6 +38,7 @@ from gw2mcp.agent.adapters.discord_render import (
     link_message,
     render_answer_chunks,
     render_progress,
+    setkey_retired_message,
     whoami_message,
 )
 from gw2mcp.agent.core import AgentCore
@@ -46,9 +46,9 @@ from gw2mcp.agent.gating import AdmissionGate, Verdict
 from gw2mcp.agent.mcp_client import AgentMcpClient, build_client_factory
 from gw2mcp.agent.types import UserContext
 from gw2mcp.auth import persons
-from gw2mcp.auth.crypto import encrypt_gw2_key
 from gw2mcp.auth.linktoken import sign_token
 from gw2mcp.auth.workos_link import link_configured
+from gw2mcp.common import retention
 from gw2mcp.common.db import LazyPool
 from gw2mcp.common.logging import setup_logging
 from gw2mcp.common.settings import Settings, get_settings
@@ -94,15 +94,13 @@ class BotDeps:
     pool: LazyPool
     agent: AgentCore
     settings: Settings
-    # Same factory passed to AgentCore. In the in-memory branch it carries an
-    # `inmemory_server` attribute (see mcp_client.build_client_factory) that
-    # /setkey uses to invalidate that person's cached account data in this
-    # process; the HTTP branch has none, and the invalidation call is a no-op.
+    # Same factory passed to AgentCore.
     client_factory: Callable[[], AgentMcpClient]
     # One lock per user id, created on demand: serializes a single user's own
-    # concurrent /ask calls so one spammer can't race the gate's
-    # read-then-decide window (cross-user bursts remain possible; accepted
-    # for alpha).
+    # concurrent /ask calls purely for UX (one answer, and one set of
+    # progress edits, in flight per user at a time). Admission correctness —
+    # including cross-user budget races — comes from gating.check()'s
+    # DB-level advisory lock (see gating.py), not from this lock.
     user_locks: defaultdict[str, asyncio.Lock] = field(
         default_factory=lambda: defaultdict(asyncio.Lock)
     )
@@ -129,6 +127,14 @@ async def handle_ask(interaction, question: str, deps: BotDeps) -> None:
                 UserContext(user_id=user_id, guild_id=guild_id, person_id=result.person_id),
                 on_progress=progress,
             )
+            if result.reservation_id is not None:
+                # ledger.settle swallows its own errors (logs + lets the
+                # reservation expire) so a settle failure can never break the
+                # answer path below. If ask() raised instead, we never reach
+                # here — the reservation simply expires (conservative).
+                await ledger.settle(
+                    await deps.pool.get(), result.reservation_id, answer.trace.cost_usd
+                )
 
         progress.finish()
         chunks = render_answer_chunks(answer.text, answer.citations)
@@ -197,36 +203,16 @@ async def handle_whoami(interaction, deps: BotDeps) -> None:
     await interaction.response.send_message(whoami_message(person.tier, has_key), ephemeral=True)
 
 
-async def _invalidate_inprocess_account_cache(deps: BotDeps, person_id: str) -> None:
-    """Mirrors account_routes.py's hosted /account/key handler: same-process
-    key change must not leave stale account/tokeninfo cache entries behind
-    (spec: caching and retention). No-op over the HTTP client-factory branch,
-    which has no in-memory server to reach."""
-    server = getattr(deps.client_factory, "inmemory_server", None)
-    if server is not None:
-        mcp_deps = await server._gw2mcp_deps_holder.get()
-        mcp_deps.gw2account.invalidate_person(person_id)
-
-
-async def handle_setkey_submit(interaction, key_text: str, deps: BotDeps) -> None:
-    pool = await deps.pool.get()
-    if pool is None:
-        await interaction.response.send_message(LINK_UNAVAILABLE, ephemeral=True)
+async def handle_setkey(interaction, deps: BotDeps) -> None:
+    """/setkey is retired: it only points at the /account page now. Discord
+    never sees or processes the key — /account validates it against the GW2
+    API and encrypts it at rest (see account_routes.py)."""
+    s = deps.settings
+    if not s.public_base_url:
+        await interaction.response.send_message(LINK_NOT_CONFIGURED, ephemeral=True)
         return
-    person = await persons.resolve_discord(pool, str(interaction.user.id))
-    if person is None:
-        await interaction.response.send_message(SETKEY_NOT_LINKED, ephemeral=True)
-        return
-    key_text = key_text.strip()
-    if not key_text:
-        await persons.set_gw2_key(pool, person.person_id, None)
-        await _invalidate_inprocess_account_cache(deps, person.person_id)
-        await interaction.response.send_message(SETKEY_CLEARED, ephemeral=True)
-        return
-    ciphertext = encrypt_gw2_key(deps.settings.gw2_key_encryption_key, key_text)
-    await persons.set_gw2_key(pool, person.person_id, ciphertext)
-    await _invalidate_inprocess_account_cache(deps, person.person_id)
-    await interaction.response.send_message(SETKEY_SAVED, ephemeral=True)
+    url = f"{s.public_base_url.rstrip('/')}/account"
+    await interaction.response.send_message(setkey_retired_message(url), ephemeral=True)
 
 
 class GW2CommandTree(app_commands.CommandTree):
@@ -251,7 +237,11 @@ class GW2Bot(discord.Client):
         self._settings = settings
         # One pool shared by the gate's reads and AgentCore's trace writes:
         # enforcement and accounting degrade together (fail closed).
-        pool = LazyPool(settings.database_url, max_size=settings.discord_db_pool_size)
+        pool = LazyPool(
+            settings.database_url,
+            max_size=settings.discord_db_pool_size,
+            forbid_privileged=settings.app_env == "production",
+        )
         client_factory = build_client_factory(settings)
         self._deps = BotDeps(
             gate=AdmissionGate(settings),
@@ -260,12 +250,15 @@ class GW2Bot(discord.Client):
             settings=settings,
             client_factory=client_factory,
         )
+        self._sweep_task: asyncio.Task | None = None
         self._register_commands()
 
     def _register_commands(self) -> None:
         @self.tree.command(name="gw2", description="Ask a Guild Wars 2 question")
         @app_commands.describe(question="Your GW2 question")
-        async def ask(interaction: discord.Interaction, question: str) -> None:
+        async def ask(
+            interaction: discord.Interaction, question: app_commands.Range[str, 1, 500]
+        ) -> None:
             await handle_ask(interaction, question, self._deps)
 
         @self.tree.command(name="about", description="About this bot")
@@ -276,7 +269,9 @@ class GW2Bot(discord.Client):
         async def link(interaction: discord.Interaction) -> None:
             await handle_link(interaction, self._deps)
 
-        @self.tree.command(name="unlink", description="Unlink your account")
+        @self.tree.command(
+            name="unlink", description="Disconnect Discord from your account (data is kept)"
+        )
         async def unlink(interaction: discord.Interaction) -> None:
             await handle_unlink(interaction, self._deps)
 
@@ -284,39 +279,21 @@ class GW2Bot(discord.Client):
         async def whoami(interaction: discord.Interaction) -> None:
             await handle_whoami(interaction, self._deps)
 
-        @self.tree.command(name="setkey", description="Store your GW2 API key (encrypted)")
+        @self.tree.command(
+            name="setkey", description="Manage your GW2 API key (opens /account info)"
+        )
         async def setkey(interaction: discord.Interaction) -> None:
-            deps = self._deps
-            if not deps.settings.gw2_key_encryption_key:
-                await interaction.response.send_message(LINK_NOT_CONFIGURED, ephemeral=True)
-                return
-
-            class SetKeyModal(discord.ui.Modal, title="Store GW2 API key"):
-                key = discord.ui.TextInput(
-                    label="GW2 API key (leave empty to clear)",
-                    required=False,
-                    style=discord.TextStyle.short,
-                )
-
-                async def on_submit(modal_self, modal_interaction: discord.Interaction) -> None:
-                    await handle_setkey_submit(modal_interaction, str(modal_self.key.value), deps)
-
-                async def on_error(
-                    modal_self, modal_interaction: discord.Interaction, error: Exception
-                ) -> None:
-                    logger.exception("setkey modal failed", exc_info=error)
-                    try:
-                        if modal_interaction.response.is_done():
-                            await modal_interaction.followup.send(ERROR_TEXT, ephemeral=True)
-                        else:
-                            await modal_interaction.response.send_message(ERROR_TEXT, ephemeral=True)
-                    except discord.HTTPException:
-                        logger.warning("failed to deliver setkey error message")
-
-            await interaction.response.send_modal(SetKeyModal())
+            await handle_setkey(interaction, self._deps)
 
     async def setup_hook(self) -> None:
         await self._deps.pool.get()  # best-effort warm; failure just logs and retries later
+        # Task 7: the only place mcp_tool_calls/run_traces/cache_entries/
+        # budget_ledger pruning happens — never inline on a request path.
+        self._sweep_task = asyncio.create_task(
+            retention.sweep_forever(
+                self._deps.pool, self._settings, run_log_path=self._settings.run_log_path
+            )
+        )
         if self._settings.discord_dev_guild_id:
             guild = discord.Object(id=int(self._settings.discord_dev_guild_id))
             self.tree.copy_global_to(guild=guild)
@@ -330,6 +307,10 @@ class GW2Bot(discord.Client):
             logger.info("synced global commands (may take up to an hour to propagate)")
 
     async def close(self) -> None:
+        if self._sweep_task is not None:
+            self._sweep_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._sweep_task
         await self._deps.agent.aclose()  # no-op on the shared pool (bot owns it)
         await self._deps.pool.aclose()
         await super().close()

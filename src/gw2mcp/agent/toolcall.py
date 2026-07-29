@@ -74,6 +74,32 @@ class AgentToolExecutor:
 
         return ToolResult(call_id=call.id, name=call.name, content=content, is_error=is_error)
 
+    def over_budget_result(self, call: ToolCall, cap: int) -> ToolResult:
+        """A tool call the round's fan-out cap dropped before execution.
+
+        Every tool_use the model emits still needs exactly one ToolResult —
+        Anthropic/OpenAI history validity depends on it — so a call past
+        `max_tool_calls_per_round` gets this instead of silently vanishing.
+        Mirrors execute()'s failure path verbatim (same trace record, same
+        ToolResult shape) so provider.tool_result_messages() can't tell it
+        apart from a normal is_error result; only the tool is never invoked.
+        """
+        args = dict(call.arguments or {})
+        content = json.dumps(
+            {"error": f"skipped: this round's tool-call budget ({cap}) was exceeded"}
+        )
+
+        self._trace.tool_calls.append(
+            ToolCallRecord(
+                name=call.name,
+                args=loggable_args(args),
+                duration_ms=0,
+                is_error=True,
+            )
+        )
+
+        return ToolResult(call_id=call.id, name=call.name, content=content, is_error=True)
+
     def _record_citation(self, content: str) -> None:
         try:
             page = json.loads(content)

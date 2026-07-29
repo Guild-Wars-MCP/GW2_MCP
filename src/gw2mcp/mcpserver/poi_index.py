@@ -18,6 +18,7 @@ import asyncpg
 import httpx
 
 from gw2mcp.common.settings import Settings
+from gw2mcp.mcpserver.nameindex import escape_like
 from gw2mcp.mcpserver.poi_floors import PoiRow, dedupe_rows, flatten_floor
 
 logger = logging.getLogger(__name__)
@@ -58,15 +59,17 @@ class PoiIndexRepo:
 
     async def lookup(self, name: str, limit: int = 10) -> list[dict]:
         needle = name.strip().lower()
+        pattern = escape_like(needle)
         rows = await self._pool.fetch(
             "select name, poi_type, chat_link, map_name, continent_name from poi_index"
             " where name_lower = $1"
             " union all"
             " (select name, poi_type, chat_link, map_name, continent_name from poi_index"
-            "  where name_lower like '%' || $1 || '%' and name_lower <> $1"
-            "  order by length(name_lower) limit $2)"
-            " limit $2",
+            "  where name_lower like '%' || $2 || '%' escape '\\' and name_lower <> $1"
+            "  order by length(name_lower) limit $3)"
+            " limit $3",
             needle,
+            pattern,
             limit,
         )
         return [

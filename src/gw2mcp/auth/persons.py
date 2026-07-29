@@ -37,9 +37,21 @@ join persons p using (person_id)
 where i.provider = 'discord' and i.external_id = $1
 """
 
+_SELECT_BY_WORKOS = "select person_id, tier from persons where workos_user_id = $1"
+
 
 async def get_or_create_by_workos_id(pool, workos_user_id: str) -> PersonRow:
     row = await pool.fetchrow(_UPSERT_PERSON, workos_user_id)
+    return PersonRow(person_id=str(row["person_id"]), tier=row["tier"])
+
+
+async def get_by_workos_id(pool, workos_user_id: str) -> PersonRow | None:
+    """SELECT-only lookup so the common case (returning caller) never touches
+    the upsert's write path — get_or_create_by_workos_id is the fallback for
+    a sub's first-ever call."""
+    row = await pool.fetchrow(_SELECT_BY_WORKOS, workos_user_id)
+    if row is None:
+        return None
     return PersonRow(person_id=str(row["person_id"]), tier=row["tier"])
 
 
@@ -111,3 +123,42 @@ async def has_discord_link(pool, person_id: str) -> bool:
         uuid.UUID(person_id),
     )
     return row is not None
+
+
+async def delete_person_data(pool, person_id: str) -> bool:
+    """Full account-data deletion (credible-challenge C2). One transaction:
+    captures the person's linked Discord id(s) first (the persons DELETE
+    below cascades identities away); anonymizes run_traces rows in place --
+    both rows already keyed by person_id and pre-link rows (person_id null,
+    written before the account existed -- migration 20260724000000 line 26)
+    that carry that Discord id as user_id -- leaving cost_usd untouched so
+    the audit record's historical cost/latency aggregates stay intact (the
+    monthly budget is unaffected either way: it sums budget_ledger, which
+    has no person_id); deletes tool-call telemetry; the
+    person row goes last so identities cascade. Idempotent -- a second call
+    deletes nothing. Traces from OTHER Discord accounts this person may have
+    used, but never linked, are out of reach -- there is no stored
+    association to find them by."""
+    pid = uuid.UUID(person_id)
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            discord_rows = await conn.fetch(
+                "select external_id from identities where provider = 'discord'"
+                " and person_id = $1",
+                pid,
+            )
+            discord_ids = [row["external_id"] for row in discord_rows]
+            await conn.execute(
+                "update run_traces set person_id = null, user_id = null,"
+                " guild_id = null, question = '[deleted]' where person_id = $1",
+                pid,
+            )
+            await conn.execute(
+                "update run_traces set person_id = null, user_id = null,"
+                " guild_id = null, question = '[deleted]' where person_id is null"
+                " and user_id = any($1::text[])",
+                discord_ids,
+            )
+            await conn.execute("delete from mcp_tool_calls where person_id = $1", pid)
+            status = await conn.execute("delete from persons where person_id = $1", pid)
+            return status == "DELETE 1"
