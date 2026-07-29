@@ -16,7 +16,7 @@ visible in the channel for the user to quote back.
 
 1. **Usage pattern:** quick follow-ups within minutes. Session state lives in
    bot memory with a short TTL; losing sessions on bot restart is acceptable.
-2. **Reset:** auto-expiry (TTL + turn cap) plus an explicit `/gw2reset` command
+2. **Reset:** auto-expiry (TTL + turn cap) plus an explicit `/reset` command
    for topic switches.
 3. **Approach:** condensed transcript replay — store the last N
    question/answer *text* pairs per user and replay them as plain
@@ -80,7 +80,7 @@ HTTP surface later wants conversations, it brings its own store and keying.
 - `BotDeps` gains `conversations: ConversationStore`.
 - `handle_ask` reads prior turns before calling `ask()` and appends the new
   pair after a clean answer.
-- New `/gw2reset` command (handler `handle_reset`) clears the session with an
+- New `/reset` command (handler `handle_reset`) clears the session with an
   ephemeral confirmation.
 - Session key: `f"{user_id}:{guild_id or 'dm'}"` — the same user in two guilds
   gets two independent conversations, matching the ephemeral per-context feel.
@@ -103,7 +103,7 @@ HTTP surface later wants conversations, it brings its own store and keying.
 - **Born** on the first clean answer; **extended** on each subsequent one (TTL
   measured from last activity, so an active conversation never dies mid-flow).
 - **Capped** at the last `conversation_max_turns` pairs (deque drops oldest).
-- **Dies** by TTL expiry, `/gw2reset`, or bot restart.
+- **Dies** by TTL expiry, `/reset`, or bot restart.
 - Expiry is lazy (checked on `get()`), plus an opportunistic sweep of expired
   sessions during `append()` when the store exceeds a fixed threshold (module
   constant, 1000 sessions) — memory stays bounded without a background task.
@@ -124,14 +124,16 @@ Rule: **only clean answers enter the session.**
 - Skip `append` when `trace.error` is set, `trace.timed_out` is true, or the
   text is the refusal sentinel. A failed run leaves the session exactly as it
   was — no apology text or refusals poisoning the next prompt.
-- The rule lives in one place: a new `Answer.is_clean` property in `core.py`
+- The rule lives in one place: a new `Answer.is_clean` property in `types.py`
   (`trace.error is None and not trace.timed_out and text is not the refusal
-  sentinel`), so the adapter never imports the private sentinel constants.
+  sentinel`). The refusal sentinel moves from `core.py` to `types.py` as
+  `REFUSAL_TEXT` (core imports it back), so the adapter never imports private
+  sentinel constants and there is no types→core circular import.
 - Gate denial returns before any store access.
 - `append` is wrapped in a log-and-continue guard (same philosophy as
   `ledger.settle`): a store bug must never eat an answer that has already been
   computed and paid for.
-- `/gw2reset` is idempotent — resetting a nonexistent session still confirms.
+- `/reset` is idempotent — resetting a nonexistent session still confirms.
 - Bot restart → next ask is simply fresh. Provider switch mid-session is a
   non-event: text pairs are provider-neutral.
 
@@ -146,7 +148,7 @@ Rule: **only clean answers enter the session.**
 - `handle_ask` tests using the existing `FakeAgentCore`
   (`tests/test_discord_bot.py`): follow-up passes prior turns; error, timeout,
   and refusal answers are not appended; denied runs don't touch the store;
-  `/gw2reset` clears; a raising store doesn't break answer delivery.
+  `/reset` clears; a raising store doesn't break answer delivery.
 - Manual Discord smoke test at the end (also covers the still-open Discord
   smoke item from earlier work).
 
@@ -157,5 +159,5 @@ Rule: **only clean answers enter the session.**
 - `RunTrace` schema changes / DB migrations.
 - Sessions for non-Discord surfaces (HTTP MCP) — the core seam supports them,
   but no store or keying is built for them here.
-- A "New conversation" button on answers (`/gw2reset` covers the need; a
+- A "New conversation" button on answers (`/reset` covers the need; a
   button can be added later without design changes).
