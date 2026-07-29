@@ -126,8 +126,14 @@ class FakeNameIndex:
         self.entries = entries or {}
         self.populated = populated
         self.warm_requested: list[str] = []
+        # Call tracking (Task 17): proves a bound-check rejection short-
+        # circuits before any "DB" work — the real NameIndexRepo would query
+        # Postgres at exactly these call sites.
+        self.status_calls: list[str] = []
+        self.lookup_calls: list[tuple[str, str]] = []
 
     async def status(self, kind: str) -> dict:
+        self.status_calls.append(kind)
         return {
             "populated": self.populated,
             "indexed_count": len(self.entries.get(kind, [])),
@@ -135,6 +141,7 @@ class FakeNameIndex:
         }
 
     async def lookup(self, kind: str, name: str, limit: int = 10) -> list[dict]:
+        self.lookup_calls.append((kind, name))
         needle = name.strip().lower()
         return [e for e in self.entries.get(kind, []) if needle in e["name"].lower()][:limit]
 
@@ -153,8 +160,12 @@ class FakePoiIndex:
         self.populated = populated
         self.build_id = build_id
         self.warm_requested: list[int | None] = []
+        # Call tracking (Task 17): see FakeNameIndex above.
+        self.status_calls: list[int | None] = []
+        self.lookup_calls: list[str] = []
 
     async def status(self, current_build: int | None) -> dict:
+        self.status_calls.append(current_build)
         populated = self.populated and (
             current_build is None or current_build == self.build_id
         )
@@ -165,6 +176,7 @@ class FakePoiIndex:
         }
 
     async def lookup(self, name: str, limit: int = 10) -> list[dict]:
+        self.lookup_calls.append(name)
         needle = name.strip().lower()
         return [m for m in self.matches if needle in m["name"].lower()][:limit]
 

@@ -13,7 +13,7 @@ import respx
 from gw2mcp.agent import tracelog
 from gw2mcp.agent.core import AgentCore
 from gw2mcp.agent.mcp_client import AgentMcpClient
-from gw2mcp.agent.types import RunTrace
+from gw2mcp.agent.types import LLMResponse, RunTrace, ToolCall, Usage
 from gw2mcp.mcpserver.app import create_server
 
 from conftest import FakeProvider, llm_refusal, llm_text, llm_tool_use
@@ -221,6 +221,82 @@ async def test_tool_failure_becomes_is_error_result(settings, server_deps):
     assert answer.trace.error is None  # tool failure degrades the run, never crashes it
 
 
+class FakeMcpClient:
+    """Duck-typed AgentMcpClient stand-in (async context manager +
+    list_tool_schemas + call_tool) that counts dispatched call_tool
+    invocations instead of hitting the real in-memory server — lets the
+    per-round fan-out cap test assert directly on how many tool calls the
+    executor actually ran, independent of any particular tool's behavior."""
+
+    def __init__(self) -> None:
+        self.call_count = 0
+
+    async def __aenter__(self) -> "FakeMcpClient":
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        return None
+
+    async def list_tool_schemas(self) -> list[dict]:
+        return []
+
+    async def call_tool(self, name, arguments, person_id=None) -> str:
+        self.call_count += 1
+        return json.dumps({"ok": True})
+
+
+def _llm_multi_tool_use(n: int, name: str = "wiki_get_page") -> LLMResponse:
+    """An LLMResponse that fans out `n` tool_use blocks in a single round —
+    the shape a model produces when it over-requests past the per-round cap."""
+    calls = [ToolCall(id=f"tu_{i}", name=name, arguments={"title": f"Page {i}"}) for i in range(n)]
+    return LLMResponse(
+        stop_reason="tool_use",
+        text="",
+        tool_calls=calls,
+        usage=Usage(1000, 200),
+        raw_message={"role": "assistant", "content": f"<opaque tool_use x{n}>"},
+    )
+
+
+async def test_round_tool_call_cap_executes_only_cap_calls(settings):
+    """Task 19: a model that requests more tool calls than
+    max_tool_calls_per_round in one round must not corrupt provider history.
+    Only the first `cap` calls are dispatched, but every requested call still
+    gets exactly one ToolResult — the extras are is_error results naming the
+    round budget instead of silently missing entries."""
+    requested = 12
+    cap = settings.max_tool_calls_per_round
+    assert cap == 8
+    provider = FakeProvider(
+        [_llm_multi_tool_use(requested), llm_text("Done. <sources>[]</sources>")]
+    )
+    fake_client = FakeMcpClient()
+
+    core = AgentCore(settings, lambda: fake_client, provider=provider)
+    try:
+        answer = await core.ask("give me lots of pages")
+    finally:
+        await core.aclose()
+
+    # Only the first `cap` calls actually reached the MCP client.
+    assert fake_client.call_count == cap
+
+    # Provider history stays valid: exactly one result per requested call.
+    second_history = provider.sent_histories[1]
+    tool_results = [m for m in second_history if m.get("role") == "tool_result"]
+    assert len(tool_results) == requested
+
+    extra_results = tool_results[cap:]
+    assert len(extra_results) == requested - cap
+    assert all(r["is_error"] for r in extra_results)
+    assert all("round" in r["content"] and "budget" in r["content"] for r in extra_results)
+
+    # The trace records every requested call too, cap-respecting ones and all.
+    trace = answer.trace
+    assert len(trace.tool_calls) == requested
+    assert [t.is_error for t in trace.tool_calls] == [False] * cap + [True] * (requested - cap)
+
+
 def test_unpriced_model_refuses_to_start(settings, server_deps):
     """Fail-closed budget policy (spec §6.6): an unpriced (provider, model)
     must crash at construction, not run invisibly to the $50 kill-switch."""
@@ -253,3 +329,78 @@ async def test_persist_run_trace_null_person_id():
     await tracelog.persist_run_trace(pool, RunTrace(question="q", model_id="m"))
     _, args = pool.args
     assert args[-1] is None
+
+
+class StubLazyPool:
+    """LazyPool duck-type whose get() hands back a pre-built RecordingPool,
+    so AgentCore's normal persistence path (_record -> self._pool.get()) can
+    be asserted on without touching Postgres."""
+
+    def __init__(self, pool: RecordingPool) -> None:
+        self._pool = pool
+
+    async def get(self) -> RecordingPool:
+        return self._pool
+
+
+async def test_long_question_truncated_in_trace_llm_gets_full(settings, server_deps):
+    """Challenge 3 (data retention): the persisted/logged trace.question is
+    bounded to trace_question_max_chars, but the LLM still receives the
+    untruncated question — only the trace copy is cut."""
+    long_question = "q" * 10_000
+    provider = FakeProvider([llm_text("Answer. <sources>[]</sources>")])
+    recording_pool = RecordingPool()
+
+    server = create_server(server_deps)
+    core = AgentCore(
+        settings,
+        lambda: AgentMcpClient.from_inmemory(server),
+        provider=provider,
+        pool=StubLazyPool(recording_pool),
+    )
+    try:
+        answer = await core.ask(long_question)
+    finally:
+        await core.aclose()
+
+    expected = long_question[: settings.trace_question_max_chars]
+    assert len(expected) == settings.trace_question_max_chars
+
+    # The provider (i.e. the LLM) saw the FULL question, unmodified.
+    assert provider.sent_histories[0][0] == {"role": "user", "content": long_question}
+
+    # The trace object, the Postgres insert args, and the JSONL line all
+    # carry the truncated copy.
+    assert answer.trace.question == expected
+
+    _, args = recording_pool.args
+    assert args[1] == expected
+
+    log_lines = Path(settings.run_log_path).read_text().strip().splitlines()
+    last = json.loads(log_lines[-1])
+    assert last["question"] == expected
+
+
+async def test_long_exception_message_truncated_in_trace_error(settings, server_deps):
+    """A blown-up run must not persist an unbounded exception string."""
+
+    class BoomProvider:
+        def user_message(self, text):
+            return {"role": "user", "content": text}
+
+        def tool_result_messages(self, results):
+            return []
+
+        async def send(self, *args, **kwargs):
+            raise RuntimeError("x" * 5_000)
+
+    core = _core(settings, server_deps, BoomProvider())
+    try:
+        answer = await core.ask("question")
+    finally:
+        await core.aclose()
+
+    assert answer.trace.error is not None
+    assert len(answer.trace.error) == settings.trace_error_max_chars
+    # The marker (exception type) survives the truncation.
+    assert answer.trace.error.startswith("RuntimeError: ")

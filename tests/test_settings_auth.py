@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from gw2mcp.common.settings import Settings
 
 
@@ -25,3 +28,23 @@ def test_tier_limits_defaults():
     assert s.rate_limit_tier_trusted_max < s.rate_limit_tier_admin_max
     assert s.mcp_person_rate_max == 60
     assert s.mcp_person_rate_window_s == 600.0
+
+
+def test_trace_question_max_chars_at_limit_passes():
+    s = Settings(_env_file=None, trace_question_max_chars=2000)
+    assert s.trace_question_max_chars == 2000
+
+
+def test_trace_question_max_chars_over_limit_raises():
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, trace_question_max_chars=2001)
+
+
+def test_trace_error_max_chars_at_limit_passes():
+    s = Settings(_env_file=None, trace_error_max_chars=500)
+    assert s.trace_error_max_chars == 500
+
+
+def test_trace_error_max_chars_over_limit_raises():
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, trace_error_max_chars=501)
