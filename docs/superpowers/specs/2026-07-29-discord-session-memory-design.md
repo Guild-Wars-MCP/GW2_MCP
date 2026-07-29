@@ -59,7 +59,10 @@ untouched — that only matters within a live run.
 
 ### 3. `AgentCore.ask` stays stateless
 
-Gains one optional parameter: `prior_turns: Sequence[QAPair] | None = None`.
+Gains one optional parameter: `prior_turns: Sequence[tuple[str, str]] | None = None`
+(plain `(question, answer)` pairs — `QAPair` is a `NamedTuple` in
+`conversation.py` that satisfies this structurally, so the core never imports
+the store module).
 When present, history is seeded as alternating user/assistant text turns
 before the new question:
 
@@ -102,17 +105,17 @@ HTTP surface later wants conversations, it brings its own store and keying.
 - **Capped** at the last `conversation_max_turns` pairs (deque drops oldest).
 - **Dies** by TTL expiry, `/gw2reset`, or bot restart.
 - Expiry is lazy (checked on `get()`), plus an opportunistic sweep of expired
-  sessions during `append()` when the store exceeds ~1000 sessions — memory
-  stays bounded without a background task.
+  sessions during `append()` when the store exceeds a fixed threshold (module
+  constant, 1000 sessions) — memory stays bounded without a background task.
 
 ## Cost & Observability
 
 - Worst case adds ~5 truncated Q/A pairs (~3–4k tokens) of input per
   follow-up. The admission gate and per-run reservation already price every
   run fail-closed — no budget-code changes.
-- No `RunTrace` schema change (avoids a DB migration). The structured log in
-  `handle_ask` gains a `prior_turns=N` field so follow-ups are
-  distinguishable from fresh asks when debugging.
+- No `RunTrace` schema change (avoids a DB migration). `handle_ask` logs
+  `prior_turns=N` (extending its structured logging, adding a log statement if
+  none fits) so follow-ups are distinguishable from fresh asks when debugging.
 
 ## Error Handling
 
@@ -121,6 +124,9 @@ Rule: **only clean answers enter the session.**
 - Skip `append` when `trace.error` is set, `trace.timed_out` is true, or the
   text is the refusal sentinel. A failed run leaves the session exactly as it
   was — no apology text or refusals poisoning the next prompt.
+- The rule lives in one place: a new `Answer.is_clean` property in `core.py`
+  (`trace.error is None and not trace.timed_out and text is not the refusal
+  sentinel`), so the adapter never imports the private sentinel constants.
 - Gate denial returns before any store access.
 - `append` is wrapped in a log-and-continue guard (same philosophy as
   `ledger.settle`): a store bug must never eat an answer that has already been
