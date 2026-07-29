@@ -132,7 +132,9 @@ async def delete_person_data(pool, person_id: str) -> bool:
     both rows already keyed by person_id and pre-link rows (person_id null,
     written before the account existed -- migration 20260724000000 line 26)
     that carry that Discord id as user_id -- leaving cost_usd untouched so
-    the monthly budget sum stays accurate; deletes tool-call telemetry; the
+    the audit record's historical cost/latency aggregates stay intact (the
+    monthly budget is unaffected either way: it sums budget_ledger, which
+    has no person_id); deletes tool-call telemetry; the
     person row goes last so identities cascade. Idempotent -- a second call
     deletes nothing. Traces from OTHER Discord accounts this person may have
     used, but never linked, are out of reach -- there is no stored

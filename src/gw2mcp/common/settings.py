@@ -97,7 +97,9 @@ class Settings(BaseSettings):
     mcp_person_rate_max: int = 60  # MCP tool calls per person per window
     mcp_person_rate_window_s: float = 600.0
 
-    # Rate limiting & budget kill-switch (spec §6.6), enforced over run_traces
+    # Rate limiting & budget kill-switch (spec §6.6). The rate limits below
+    # count rows in run_traces; the monthly budget does NOT -- since the C1
+    # ledger fix it sums budget_ledger instead (see monthly_budget_usd).
     rate_limit_user_max: int = 5
     rate_limit_user_window_s: float = 600.0  # 10 min
     rate_limit_guild_max: int = 30
@@ -108,7 +110,10 @@ class Settings(BaseSettings):
     rate_limit_tier_linked_max: int = 20
     rate_limit_tier_trusted_max: int = 60
     rate_limit_tier_admin_max: int = 1000
-    monthly_budget_usd: float = 50.0  # P0: sum(cost_usd) across ALL runs, calendar month
+    # Calendar-month hard cap across ALL runs, compared against
+    # sum(amount_usd) over budget_ledger -- settled rows plus still-live
+    # reservations (agent/gating.py). NOT sum(run_traces.cost_usd) any more.
+    monthly_budget_usd: float = 50.0
     # C1 atomic admission: estimated per-run reservation, and how long an
     # unsettled reservation keeps counting against the budget (crashed-run
     # reconciliation policy — see agent/ledger.py).

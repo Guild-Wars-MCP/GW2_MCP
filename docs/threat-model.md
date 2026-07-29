@@ -307,10 +307,28 @@ are development artifacts, not production telemetry.
 - **`run_traces.person_id` has no foreign key** (plain `uuid` column,
   `20260724000000_persons_identities.sql:27`; same for
   `mcp_tool_calls.person_id` at `:33`). Deleting a person therefore **orphans**
-  rather than cascades. This is *intentional* — trace rows must survive
-  deletion with their `cost_usd` intact so the monthly budget sum stays
-  correct — and `delete_person_data` explicitly anonymizes them instead. But it
-  means correctness depends on application code, not on a database constraint.
+  rather than cascades, and `delete_person_data` anonymizes those rows in place
+  instead. That is the intended design: `run_traces` is the audit and
+  observability record, and deleting rows would silently distort historical
+  cost and latency analysis, whereas anonymizing satisfies erasure without
+  destroying aggregate history. **Budget enforcement is unaffected either way**
+  — the monthly cap sums `budget_ledger` (`agent/gating.py:75`), a table with
+  no `person_id` and no foreign key to `persons` or `run_traces`, so a cascade
+  could not reach it. The residual is narrower than the missing FK suggests:
+  erasure correctness depends on application code rather than on a database
+  constraint, so a future code path that forgets has nothing to catch it.
+- **`run_traces.tool_call_count` conflates real and skipped tool calls.** Since
+  the per-round cap landed, calls skipped for exceeding the cap still receive
+  a synthetic `is_error` result (so provider history stays valid) and are
+  counted alongside genuinely dispatched ones. Deliberate. No control reads
+  this column — it affects operational dashboards only, which would overstate
+  real tool usage for any run that hit the cap.
+- **The `/account` delete confirmation page is intent friction, not a security
+  control.** It can be replayed within the 30-minute session TTL, and anyone
+  able to POST the confirmation page can POST `confirm=yes` directly. The real
+  access control is underneath it (origin check, valid session, CSRF `jti`
+  bound to that session); the page only makes deletion deliberate rather than
+  accidental.
 - **`updated_at` has no auto-maintain trigger** on `budget_ledger`; the settle
   statement sets it explicitly.
 - Migrations use `create table if not exists`, which cannot detect schema drift.

@@ -108,8 +108,10 @@ As implemented:
 
 - The person's `run_traces` rows are **anonymized in place**, not deleted:
   `person_id`, `user_id`, and `guild_id` are nulled and the question text is
-  replaced with a placeholder, but `cost_usd` is left untouched so the
-  monthly budget sum stays accurate. This reaches both rows already keyed by
+  replaced with a placeholder, but `cost_usd` is left untouched so historical
+  cost and latency analysis over the audit record is not silently distorted.
+  (The monthly budget is unaffected either way — it sums `budget_ledger`,
+  which has no `person_id`.) This reaches both rows already keyed by
   `person_id` and pre-link rows (`person_id` null, written before the
   account existed) that carry the person's linked Discord id as `user_id`;
   traces from other Discord accounts the same person may have used, but

@@ -103,9 +103,9 @@ real deletion path, rather than silently turning `/unlink` into deletion.
   command description, and `discord_render.UNLINK_DONE`.
 - New `auth/persons.py:128` `delete_person_data()` — one transaction:
   anonymize traces in place (`person_id`/`user_id`/`guild_id` nulled, question
-  replaced; `cost_usd` deliberately survives so the budget sum stays correct),
-  delete `mcp_tool_calls`, delete the person last so identities cascade.
-  Idempotent.
+  replaced; `cost_usd` deliberately survives so the audit record's historical
+  cost/latency aggregates stay intact — see X4), delete `mcp_tool_calls`,
+  delete the person last so identities cascade. Idempotent.
 - Confirmed two-step delete flow at `POST /account/delete`
   (`mcpserver/account_routes.py:345-395`), same guards as `/account/key`
   (origin, session, CSRF `jti` match), plus `invalidate_person` and session
@@ -133,6 +133,16 @@ clear our cookie and destroy the record; the IdP session persists), R2
 (`logs/runs.jsonl` is not reached by deletion), R9 (sibling workers keep
 cached private data up to 60s/300s), R10 (traces from never-linked Discord
 accounts are unreachable).
+
+**On the confirmation page specifically:** it is **intent friction, not a
+security control**, and should not be counted as one. The confirm step can be
+replayed within the 30-minute session TTL, and anyone who can POST the
+confirmation page can equally POST `confirm=yes` directly — the second step
+adds no authorization that the first did not already require. The actual
+access control is the layer underneath it (origin check, valid session, CSRF
+`jti` bound to that session), which both requests pass through identically.
+The page exists so that a deletion is deliberate rather than accidental,
+which is a UX property.
 
 ---
 
@@ -284,6 +294,14 @@ compromised dependency or future SQL injection would inherit schema, role, and
 policy control.
 
 **Status: CONFIRMED — mitigated.**
+
+**Supporting evidence.** `common/settings.py:49` —
+`database_url: str = "postgresql://postgres:postgres@127.0.0.1:54322/postgres"`.
+The default runtime DSN connects as `postgres`, and nothing in the codebase
+distinguished a development connection from a production one: there was no
+`app_env`, no privilege check at pool creation, and no separate migration
+credential. Any deployment that did not override `DATABASE_URL` ran the
+application with full schema, role, and policy control.
 
 **Fix.** The `gw2mcp_app` role (C4's migration) plus a production startup
 guard: `create_pool(..., forbid_privileged=True)` runs
@@ -446,6 +464,18 @@ plus the default `127.0.0.1` bind and enabling MCP auth. Also: real
 uvicorn/h11 chunked-buffering behavior was only probed in-process, never
 against a live uvicorn.
 
+**Telemetry side effect of the round cap (deliberate, worth knowing).** Because
+every over-budget tool call still receives an `is_error` result to keep
+provider history valid, those synthetic results are counted alongside real
+ones: `run_traces.tool_call_count` now **conflates actually-dispatched tool
+calls with calls that were skipped for exceeding the per-round cap**. Nothing
+in admission, rate limiting, or budget enforcement reads that column, so
+there is no security or cost consequence. It matters only if
+`tool_call_count` is ever used as an operational metric — a dashboard built
+on it would overstate real tool usage for any run that hit the cap. Noted
+here because X4's rationale for preserving `run_traces` is precisely that it
+is the audit record.
+
 ---
 
 ## Additional findings — not in the challenge brief
@@ -523,11 +553,26 @@ with `on delete cascade` (`:20`). Deleting a person therefore leaves trace rows
 pointing at a `person_id` that no longer exists.
 
 **Disposition: accepted — the absence is correct, but it moves a guarantee from
-the database into application code.** A cascade here would be *wrong*: trace
-rows must survive deletion with their `cost_usd` intact, or deleting an account
-would erase that month's spend from the budget sum and hand any user a trivial
-budget reset. `delete_person_data` therefore **anonymizes** traces in place
-rather than deleting them (`auth/persons.py:150-158`).
+the database into application code.** `run_traces` is the **audit and
+observability record**: it is what cost, latency, timeout, and round-cap
+analysis is run over. A cascade would delete those rows outright and silently
+distort historical aggregates — a month's cost and latency figures would
+quietly change whenever an unrelated user deleted their account, with no
+indication that anything had been removed. Anonymizing in place
+(`auth/persons.py:150-158`) satisfies erasure — every identifier is nulled and
+the question text is replaced — while leaving the aggregate history intact.
+
+**Budget enforcement is unaffected either way, and an earlier draft of this
+report got that wrong.** The monthly cap sums `budget_ledger`
+(`agent/gating.py:75`), which has columns
+`(reservation_id, amount_usd, state, created_at, updated_at)` — **no
+`person_id` and no foreign key to `persons` or `run_traces`**. The only
+`run_traces` → `budget_ledger` flow is the one-time backfill executed at
+migration-apply time. A cascade on `run_traces.person_id` therefore could not
+touch `budget_ledger` and could not reset anyone's budget. That "budget reset"
+argument was true of the *pre-C1* design, when the cap was
+`sum(run_traces.cost_usd)`; the C1 ledger fix removed it. The design decision
+stands on the audit-record reasoning above, not on budget enforcement.
 
 The real risk is that this correctness now depends entirely on
 `delete_person_data` doing the right thing, with no database constraint to
