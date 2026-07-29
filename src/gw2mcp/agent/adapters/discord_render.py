@@ -245,6 +245,7 @@ UNLINK_DONE = (
     "or delete them on the /account page. Use /link any time to re-link."
 )
 UNLINK_NOT_LINKED = "Nothing to unlink — this Discord account isn't linked."
+RESET_DONE = "Conversation cleared — your next /gw2 starts fresh."
 
 
 def setkey_retired_message(account_url: str) -> str:

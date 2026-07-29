@@ -13,6 +13,7 @@ from gw2mcp.agent.adapters.discord_bot import (
     handle_about,
     handle_ask,
     handle_link,
+    handle_reset,
     handle_setkey,
     handle_unlink,
     handle_whoami,
@@ -23,6 +24,7 @@ from gw2mcp.agent.adapters.discord_render import (
     ERROR_TEXT,
     LINK_NOT_CONFIGURED,
     LINK_UNAVAILABLE,
+    RESET_DONE,
     UNLINK_DONE,
     UNLINK_NOT_LINKED,
     WHOAMI_UNLINKED,
@@ -641,3 +643,38 @@ async def test_setkey_unconfigured(settings):
     interaction = FakeInteraction()
     await handle_setkey(interaction, _deps(settings))
     assert interaction.sent_messages[-1] == LINK_NOT_CONFIGURED
+
+
+# --- /reset ----------------------------------------------------------------
+
+
+async def test_reset_clears_session(settings):
+    store = _conv_store(settings)
+    agent = FakeAgentCore()
+    deps = _deps(settings, agent=agent, conversations=store)
+    await handle_ask(FakeInteraction(), "q1", deps)
+    inter = FakeInteraction()
+    await handle_reset(inter, deps)
+    assert inter.sent_messages == [RESET_DONE]
+    await handle_ask(FakeInteraction(), "q2", deps)
+    assert agent.prior_turns_seen[-1] == []
+
+
+async def test_reset_without_session_is_idempotent(settings):
+    inter = FakeInteraction()
+    await handle_reset(inter, _deps(settings))
+    assert inter.sent_messages == [RESET_DONE]
+
+
+async def test_reset_is_ephemeral(settings):
+    captured = {}
+
+    class ResetResponse(FakeResponse):
+        async def send_message(self, content, *, ephemeral: bool = False) -> None:
+            captured["ephemeral"] = ephemeral
+            await super().send_message(content, ephemeral=ephemeral)
+
+    inter = FakeInteraction()
+    inter.response = ResetResponse()
+    await handle_reset(inter, _deps(settings))
+    assert captured["ephemeral"] is True

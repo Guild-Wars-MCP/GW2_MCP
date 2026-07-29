@@ -31,6 +31,7 @@ from gw2mcp.agent.adapters.discord_render import (
     ERROR_TEXT,
     LINK_NOT_CONFIGURED,
     LINK_UNAVAILABLE,
+    RESET_DONE,
     UNLINK_DONE,
     UNLINK_NOT_LINKED,
     WHOAMI_UNLINKED,
@@ -234,6 +235,13 @@ async def handle_setkey(interaction, deps: BotDeps) -> None:
     await interaction.response.send_message(setkey_retired_message(url), ephemeral=True)
 
 
+async def handle_reset(interaction, deps: BotDeps) -> None:
+    user_id = str(interaction.user.id)
+    guild_id = str(interaction.guild_id) if interaction.guild_id is not None else None
+    deps.conversations.reset(_session_key(user_id, guild_id))
+    await interaction.response.send_message(RESET_DONE, ephemeral=True)
+
+
 class GW2CommandTree(app_commands.CommandTree):
     """Backstop for anything escaping a command handler: friendly ephemeral
     message, never a stack trace."""
@@ -308,6 +316,10 @@ class GW2Bot(discord.Client):
         )
         async def setkey(interaction: discord.Interaction) -> None:
             await handle_setkey(interaction, self._deps)
+
+        @self.tree.command(name="reset", description="Forget our current conversation")
+        async def reset(interaction: discord.Interaction) -> None:
+            await handle_reset(interaction, self._deps)
 
     async def setup_hook(self) -> None:
         await self._deps.pool.get()  # best-effort warm; failure just logs and retries later
