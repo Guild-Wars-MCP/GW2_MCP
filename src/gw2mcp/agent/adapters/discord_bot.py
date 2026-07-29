@@ -238,6 +238,9 @@ async def handle_setkey(interaction, deps: BotDeps) -> None:
 async def handle_reset(interaction, deps: BotDeps) -> None:
     user_id = str(interaction.user.id)
     guild_id = str(interaction.guild_id) if interaction.guild_id is not None else None
+    # No user_locks here: reset must answer within Discord's 3s window and
+    # can't queue behind a multi-minute ask. A reset racing an in-flight ask
+    # may be re-created by that ask's append — rare and acceptable.
     deps.conversations.reset(_session_key(user_id, guild_id))
     await interaction.response.send_message(RESET_DONE, ephemeral=True)
 

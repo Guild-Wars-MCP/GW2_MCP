@@ -446,3 +446,8 @@ def test_is_clean_false_on_timeout():
 
 def test_is_clean_false_on_refusal():
     assert not _answer_with_trace(REFUSAL_TEXT).is_clean
+
+
+def test_is_clean_false_on_empty_text():
+    assert not _answer_with_trace("").is_clean
+    assert not _answer_with_trace("   ").is_clean

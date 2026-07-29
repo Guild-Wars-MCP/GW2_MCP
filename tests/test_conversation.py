@@ -79,6 +79,7 @@ def test_sweep_evicts_expired_sessions_when_store_grows():
         store.append(f"old{i}", "q", "a")
     clock.now += 1801
     store.append("new", "q", "a")  # crosses threshold -> sweep
+    assert len(store._sessions) == 1  # sweep actually evicted; get()'s lazy purge can't mask it
     assert store.get("new") == [QAPair("q", "a")]
     assert store.get("old0") == []
 

@@ -139,4 +139,5 @@ class Answer:
             self.trace.error is None
             and not self.trace.timed_out
             and self.text != REFUSAL_TEXT
+            and bool(self.text.strip())
         )
