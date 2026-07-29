@@ -18,7 +18,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Sequence
 
 from gw2mcp.agent.costs import compute_cost
 from gw2mcp.agent.mcp_client import AgentMcpClient
@@ -32,6 +32,7 @@ from gw2mcp.agent.types import (
     LLMCallRecord,
     LLMResponse,
     Progress,
+    REFUSAL_TEXT,
     RunTrace,
     ToolCall,
     UserContext,
@@ -47,8 +48,6 @@ _TIMEOUT_TEXT = (
     "Sorry — I couldn't finish researching that within my time limit. "
     "Try a more specific question, or check the wiki directly."
 )
-_REFUSAL_TEXT = "Sorry — I can't help with that request."
-
 _WRAPUP_NOTE = (
     "You have reached the tool-call limit for this question. Using only the "
     "information already gathered above, either answer the question now (with "
@@ -90,6 +89,7 @@ class AgentCore:
         question: str,
         user_context: UserContext | None = None,
         *,
+        prior_turns: Sequence[tuple[str, str]] | None = None,
         on_progress: Callable[[Progress], Awaitable[None]] | None = None,
     ) -> Answer:
         user = user_context or UserContext()
@@ -112,7 +112,11 @@ class AgentCore:
             async with self._client_factory() as client:
                 tools = await client.list_tool_schemas()
                 executor = AgentToolExecutor(client, trace, user)
-                history: list[Any] = [self._provider.user_message(question)]
+                history: list[Any] = []
+                for prev_question, prev_answer in prior_turns or ():
+                    history.append(self._provider.user_message(prev_question))
+                    history.append(self._provider.assistant_message(prev_answer))
+                history.append(self._provider.user_message(question))
 
                 for round_no in range(self._settings.max_tool_rounds):
                     resp = await self._llm_call(history, tools, trace, deadline)
@@ -121,7 +125,7 @@ class AgentCore:
                         break
                     trace.rounds_used = round_no + 1
                     if resp.stop_reason == "refusal":
-                        text = _REFUSAL_TEXT
+                        text = REFUSAL_TEXT
                         break
                     if not resp.tool_calls:
                         text, citations = self._finalize(resp, executor)
@@ -151,7 +155,7 @@ class AgentCore:
                     if resp is None:
                         trace.timed_out = True
                     elif resp.stop_reason == "refusal":
-                        text = _REFUSAL_TEXT
+                        text = REFUSAL_TEXT
                     else:
                         text, citations = self._finalize(resp, executor)
 

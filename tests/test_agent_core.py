@@ -13,7 +13,7 @@ import respx
 from gw2mcp.agent import tracelog
 from gw2mcp.agent.core import AgentCore
 from gw2mcp.agent.mcp_client import AgentMcpClient
-from gw2mcp.agent.types import LLMResponse, RunTrace, ToolCall, Usage
+from gw2mcp.agent.types import Answer, LLMResponse, REFUSAL_TEXT, RunTrace, ToolCall, Usage
 from gw2mcp.mcpserver.app import create_server
 
 from conftest import FakeProvider, llm_refusal, llm_text, llm_tool_use
@@ -404,3 +404,45 @@ async def test_long_exception_message_truncated_in_trace_error(settings, server_
     assert len(answer.trace.error) == settings.trace_error_max_chars
     # The marker (exception type) survives the truncation.
     assert answer.trace.error.startswith("RuntimeError: ")
+
+
+async def test_prior_turns_seed_history_in_order(settings, server_deps):
+    provider = FakeProvider([llm_text("Fresh answer.")])
+    core = _core(settings, server_deps, provider)
+    await core.ask(
+        "and in PvP?",
+        prior_turns=[("What is a skyscale?", "A flying mount.")],
+    )
+    assert provider.sent_histories[0] == [
+        {"role": "user", "content": "What is a skyscale?"},
+        {"role": "assistant", "content": "A flying mount."},
+        {"role": "user", "content": "and in PvP?"},
+    ]
+
+
+async def test_no_prior_turns_history_unchanged_from_today(settings, server_deps):
+    provider = FakeProvider([llm_text("Answer.")])
+    core = _core(settings, server_deps, provider)
+    await core.ask("q")
+    assert provider.sent_histories[0] == [{"role": "user", "content": "q"}]
+
+
+def _answer_with_trace(text: str, *, error: str | None = None, timed_out: bool = False) -> Answer:
+    trace = RunTrace(question="q", model_id="m", error=error, timed_out=timed_out)
+    return Answer(text=text, citations=[], trace=trace)
+
+
+def test_is_clean_true_for_normal_answer():
+    assert _answer_with_trace("All good.").is_clean
+
+
+def test_is_clean_false_on_error():
+    assert not _answer_with_trace("oops", error="RuntimeError: x").is_clean
+
+
+def test_is_clean_false_on_timeout():
+    assert not _answer_with_trace("partial", timed_out=True).is_clean
+
+
+def test_is_clean_false_on_refusal():
+    assert not _answer_with_trace(REFUSAL_TEXT).is_clean
