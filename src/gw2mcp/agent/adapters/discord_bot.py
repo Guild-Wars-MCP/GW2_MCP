@@ -41,6 +41,7 @@ from gw2mcp.agent.adapters.discord_render import (
     setkey_retired_message,
     whoami_message,
 )
+from gw2mcp.agent.conversation import ConversationStore
 from gw2mcp.agent.core import AgentCore
 from gw2mcp.agent.gating import AdmissionGate, Verdict
 from gw2mcp.agent.mcp_client import AgentMcpClient, build_client_factory
@@ -96,6 +97,7 @@ class BotDeps:
     settings: Settings
     # Same factory passed to AgentCore.
     client_factory: Callable[[], AgentMcpClient]
+    conversations: ConversationStore
     # One lock per user id, created on demand: serializes a single user's own
     # concurrent /ask calls purely for UX (one answer, and one set of
     # progress edits, in flight per user at a time). Admission correctness —
@@ -104,6 +106,10 @@ class BotDeps:
     user_locks: defaultdict[str, asyncio.Lock] = field(
         default_factory=lambda: defaultdict(asyncio.Lock)
     )
+
+
+def _session_key(user_id: str, guild_id: str | None) -> str:
+    return f"{user_id}:{guild_id or 'dm'}"
 
 
 async def handle_ask(interaction, question: str, deps: BotDeps) -> None:
@@ -122,9 +128,15 @@ async def handle_ask(interaction, question: str, deps: BotDeps) -> None:
                     content=gate_message(result.verdict, deps.settings)
                 )
                 return
+            key = _session_key(user_id, guild_id)
+            prior = deps.conversations.get(key)
+            logger.info(
+                "gw2 ask", extra={"data": {"user_id": user_id, "prior_turns": len(prior)}}
+            )
             answer = await deps.agent.ask(
                 question,
                 UserContext(user_id=user_id, guild_id=guild_id, person_id=result.person_id),
+                prior_turns=prior,
                 on_progress=progress,
             )
             if result.reservation_id is not None:
@@ -135,6 +147,13 @@ async def handle_ask(interaction, question: str, deps: BotDeps) -> None:
                 await ledger.settle(
                     await deps.pool.get(), result.reservation_id, answer.trace.cost_usd
                 )
+            if answer.is_clean:
+                # Log-and-continue: a session-store bug must never eat an
+                # answer that was already computed and paid for.
+                try:
+                    deps.conversations.append(key, question, answer.text)
+                except Exception:
+                    logger.exception("conversation append failed")
 
         progress.finish()
         chunks = render_answer_chunks(answer.text, answer.citations)
@@ -249,6 +268,11 @@ class GW2Bot(discord.Client):
             agent=AgentCore(settings, client_factory, pool=pool),
             settings=settings,
             client_factory=client_factory,
+            conversations=ConversationStore(
+                ttl_s=settings.conversation_ttl_s,
+                max_turns=settings.conversation_max_turns,
+                answer_max_chars=settings.conversation_answer_max_chars,
+            ),
         )
         self._sweep_task: asyncio.Task | None = None
         self._register_commands()
