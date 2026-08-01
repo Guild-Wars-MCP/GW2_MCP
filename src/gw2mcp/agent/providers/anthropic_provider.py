@@ -24,6 +24,9 @@ class AnthropicProvider:
     def user_message(self, text: str) -> Any:
         return {"role": "user", "content": text}
 
+    def assistant_message(self, text: str) -> Any:
+        return {"role": "assistant", "content": text}
+
     def tool_result_messages(self, results: list[ToolResult]) -> list[Any]:
         return [
             {

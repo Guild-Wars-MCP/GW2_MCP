@@ -13,6 +13,7 @@ from gw2mcp.agent.adapters.discord_bot import (
     handle_about,
     handle_ask,
     handle_link,
+    handle_reset,
     handle_setkey,
     handle_unlink,
     handle_whoami,
@@ -23,10 +24,12 @@ from gw2mcp.agent.adapters.discord_render import (
     ERROR_TEXT,
     LINK_NOT_CONFIGURED,
     LINK_UNAVAILABLE,
+    RESET_DONE,
     UNLINK_DONE,
     UNLINK_NOT_LINKED,
     WHOAMI_UNLINKED,
 )
+from gw2mcp.agent.conversation import ConversationStore
 from gw2mcp.agent.gating import GateResult, Verdict
 from gw2mcp.agent.types import Answer, Citation, Progress, RunTrace
 from gw2mcp.auth.persons import PersonRow
@@ -148,11 +151,17 @@ class RecordingPoolHandle:
         pass
 
 
-def _answer(text: str, citations: list[Citation] | None = None) -> Answer:
+def _answer(
+    text: str,
+    citations: list[Citation] | None = None,
+    *,
+    error: str | None = None,
+    timed_out: bool = False,
+) -> Answer:
     return Answer(
         text=text,
         citations=citations or [],
-        trace=RunTrace(question="q", model_id="test-model"),
+        trace=RunTrace(question="q", model_id="test-model", error=error, timed_out=timed_out),
     )
 
 
@@ -162,19 +171,27 @@ class FakeAgentCore:
         text: str = "The answer.",
         raises: bool = False,
         progress_events: list[Progress] | None = None,
+        error: str | None = None,
+        timed_out: bool = False,
     ) -> None:
         self._text = text
         self._raises = raises
         self._progress_events = progress_events or []
+        self._error = error
+        self._timed_out = timed_out
         self.contexts: list = []
+        self.prior_turns_seen: list[list] = []
         self.on_progress = None
         self.concurrent = 0
         self.max_concurrent = 0
 
-    async def ask(self, question, user_context=None, *, on_progress=None) -> Answer:
+    async def ask(
+        self, question, user_context=None, *, prior_turns=None, on_progress=None
+    ) -> Answer:
         if self._raises:
             raise RuntimeError("boom")
         self.contexts.append(user_context)
+        self.prior_turns_seen.append(list(prior_turns) if prior_turns is not None else [])
         self.on_progress = on_progress
         if on_progress is not None:
             for event in self._progress_events:
@@ -183,7 +200,7 @@ class FakeAgentCore:
         self.max_concurrent = max(self.max_concurrent, self.concurrent)
         await asyncio.sleep(0.01)
         self.concurrent -= 1
-        return _answer(self._text)
+        return _answer(self._text, error=self._error, timed_out=self._timed_out)
 
 
 def _http_client_factory():
@@ -195,13 +212,24 @@ def _http_client_factory():
     return factory
 
 
-def _deps(settings, gate=None, agent=None, pool=None, client_factory=None) -> BotDeps:
+def _conv_store(settings) -> ConversationStore:
+    return ConversationStore(
+        ttl_s=settings.conversation_ttl_s,
+        max_turns=settings.conversation_max_turns,
+        answer_max_chars=settings.conversation_answer_max_chars,
+    )
+
+
+def _deps(
+    settings, gate=None, agent=None, pool=None, client_factory=None, conversations=None
+) -> BotDeps:
     return BotDeps(
         gate=gate or FakeGate(),
         pool=pool or FakePoolHandle(),
         agent=agent or FakeAgentCore(),
         settings=settings,
         client_factory=client_factory or _http_client_factory(),
+        conversations=conversations or _conv_store(settings),
     )
 
 
@@ -295,6 +323,63 @@ async def test_gate_denial_skips_agent(settings):
     assert agent.contexts == []
     assert len(interaction.edits) == 1
     assert "Slow down" in interaction.edits[0]
+
+
+async def test_followup_passes_prior_turns(settings):
+    agent = FakeAgentCore(text="First answer.")
+    deps = _deps(settings, agent=agent)
+    await handle_ask(FakeInteraction(), "first question", deps)
+    await handle_ask(FakeInteraction(), "follow-up", deps)
+    assert agent.prior_turns_seen[0] == []
+    assert agent.prior_turns_seen[1] == [("first question", "First answer.")]
+
+
+async def test_dm_and_guild_sessions_are_separate(settings):
+    agent = FakeAgentCore()
+    deps = _deps(settings, agent=agent)
+    await handle_ask(FakeInteraction(), "guild question", deps)
+    await handle_ask(FakeInteraction(guild_id=None), "dm question", deps)
+    assert agent.prior_turns_seen[1] == []  # DM never sees the guild session
+
+
+async def test_unclean_answer_not_stored(settings):
+    agent = FakeAgentCore(text="partial", timed_out=True)
+    deps = _deps(settings, agent=agent)
+    await handle_ask(FakeInteraction(), "q1", deps)
+    await handle_ask(FakeInteraction(), "q2", deps)
+    assert agent.prior_turns_seen[1] == []
+
+
+async def test_gate_denial_leaves_session_untouched(settings):
+    store = _conv_store(settings)
+    agent = FakeAgentCore()
+    await handle_ask(
+        FakeInteraction(), "q1", _deps(settings, agent=agent, conversations=store)
+    )
+    denied = _deps(
+        settings,
+        gate=FakeGate(verdict=Verdict.BUDGET_EXCEEDED),
+        agent=agent,
+        conversations=store,
+    )
+    await handle_ask(FakeInteraction(), "q2", denied)
+    assert len(agent.prior_turns_seen) == 1  # agent never called on denial
+    assert store.get("12345:67890") == [("q1", "The answer.")]
+
+
+async def test_raising_store_append_does_not_break_answer(settings):
+    class BoomStore(ConversationStore):
+        def append(self, key, question, answer):
+            raise RuntimeError("boom")
+
+    deps = _deps(
+        settings,
+        conversations=BoomStore(ttl_s=1800.0, max_turns=5, answer_max_chars=4000),
+    )
+    inter = FakeInteraction()
+    await handle_ask(inter, "q", deps)
+    assert any("The answer." in e for e in inter.edits)
+    assert ERROR_TEXT not in inter.edits
 
 
 async def test_long_answer_splits_into_followups(settings):
@@ -558,3 +643,38 @@ async def test_setkey_unconfigured(settings):
     interaction = FakeInteraction()
     await handle_setkey(interaction, _deps(settings))
     assert interaction.sent_messages[-1] == LINK_NOT_CONFIGURED
+
+
+# --- /reset ----------------------------------------------------------------
+
+
+async def test_reset_clears_session(settings):
+    store = _conv_store(settings)
+    agent = FakeAgentCore()
+    deps = _deps(settings, agent=agent, conversations=store)
+    await handle_ask(FakeInteraction(), "q1", deps)
+    inter = FakeInteraction()
+    await handle_reset(inter, deps)
+    assert inter.sent_messages == [RESET_DONE]
+    await handle_ask(FakeInteraction(), "q2", deps)
+    assert agent.prior_turns_seen[-1] == []
+
+
+async def test_reset_without_session_is_idempotent(settings):
+    inter = FakeInteraction()
+    await handle_reset(inter, _deps(settings))
+    assert inter.sent_messages == [RESET_DONE]
+
+
+async def test_reset_is_ephemeral(settings):
+    captured = {}
+
+    class ResetResponse(FakeResponse):
+        async def send_message(self, content, *, ephemeral: bool = False) -> None:
+            captured["ephemeral"] = ephemeral
+            await super().send_message(content, ephemeral=ephemeral)
+
+    inter = FakeInteraction()
+    inter.response = ResetResponse()
+    await handle_reset(inter, _deps(settings))
+    assert captured["ephemeral"] is True

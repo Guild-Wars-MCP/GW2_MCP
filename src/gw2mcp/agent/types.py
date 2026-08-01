@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+REFUSAL_TEXT = "Sorry — I can't help with that request."
+
 
 @dataclass
 class Citation:
@@ -128,3 +130,14 @@ class Answer:
     text: str
     citations: list[Citation]
     trace: RunTrace
+
+    @property
+    def is_clean(self) -> bool:
+        """Safe to store in a conversation session: the run completed without
+        error or timeout and the model didn't refuse."""
+        return (
+            self.trace.error is None
+            and not self.trace.timed_out
+            and self.text != REFUSAL_TEXT
+            and bool(self.text.strip())
+        )

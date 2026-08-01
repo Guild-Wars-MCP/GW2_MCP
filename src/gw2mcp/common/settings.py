@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     discord_dev_guild_id: str = ""  # set -> instant guild-scoped sync; unset -> global (prod)
     discord_db_pool_size: int = 5  # shared pool: admission-gate reads + trace writes
 
+    # /gw2 conversation session memory (in-memory only; lost on restart)
+    conversation_ttl_s: float = 1800.0
+    conversation_max_turns: int = 5
+    conversation_answer_max_chars: int = 4000
+
     # WorkOS auth + unified identity (spec docs/superpowers/specs/2026-07-24-workos-auth-design.md)
     # AuthKit authenticates; Postgres (persons/identities) is the system of record.
     workos_client_id: str = ""
